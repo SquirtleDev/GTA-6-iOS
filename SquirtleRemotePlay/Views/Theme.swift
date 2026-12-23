@@ -39,6 +39,7 @@ enum Theme {
     static let lavender = Color(red: 0.82, green: 0.76, blue: 0.92)
     static let muted = Color(red: 0.72, green: 0.66, blue: 0.84)
     static let pink = Color(red: 1.0, green: 0.53, blue: 0.71)
+    static let selectedBar = Color(red: 0.96, green: 0.93, blue: 0.98) // preview lavender-white, not pure white
     static let tabFill = Color.white.opacity(0.28)      // translucent light-mauve, never clear
     static let divider = Color.white.opacity(0.35)
     static let darkText = Color(red: 0.16, green: 0.10, blue: 0.24)
@@ -144,8 +145,8 @@ struct GTAToggle: View {
                     .overlay(Capsule().stroke(Color.black.opacity(0.55), lineWidth: 1))
                 Circle().fill(Color.white)
                     .overlay(Circle().stroke(Color.black.opacity(0.55), lineWidth: 1))
-                    .frame(width: s.h(14), height: s.h(14)).padding(s.h(2))
-            }.frame(width: s.h(35), height: s.h(18))
+                    .frame(width: s.h(16), height: s.h(16)).padding(s.h(2))
+            }.frame(width: s.h(38), height: s.h(20))
         }.buttonStyle(.plain)
     }
 }
@@ -163,10 +164,10 @@ struct GTASlider: View {
                 Rectangle().fill(Color.white.opacity(0.35))
                 Rectangle().fill(Theme.pink).frame(width: g.size.width * frac)
                 Rectangle().stroke(Color.black.opacity(0.6), lineWidth: 1)
-                Rectangle().fill(Color.white).frame(width: max(2, s.w(4)), height: s.h(12))
+                Rectangle().fill(Color.white).frame(width: max(2, s.w(3)), height: s.h(10))
                     .overlay(Rectangle().stroke(Color.black.opacity(0.6), lineWidth: 1))
                     .offset(x: g.size.width * frac - s.w(2))
-            }.frame(height: s.h(5))
+            }.frame(height: s.h(3.5))
             .frame(maxHeight: .infinity, alignment: .center)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { v in
