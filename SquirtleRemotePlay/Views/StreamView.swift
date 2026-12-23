@@ -53,10 +53,7 @@ struct StreamView: View {
                     // SwiftUI gesture is trusted with gameplay input.
                     touchOverlay(g, s).allowsHitTesting(false)
                     TouchTrackerView(config: TouchTrackerConfig(
-                        dpadCenter: store.s.dpadCenter, faceCenter: store.s.faceCenter,
-                        leftStickCenter: store.s.leftStickCenter,
-                        rightStickCenter: store.s.rightStickCenter,
-                        buttonScale: scale, xbox: xbox)) { state, bits, pills, sticks in
+                        settings: store.s, buttonScale: scale, xbox: xbox)) { state, bits, pills, sticks in
                         touch = state; pressed = bits
                         pressedPills = pills; activeSticks = sticks
                         touchActivity(); send()
@@ -204,41 +201,44 @@ struct StreamView: View {
     private func isPressed(_ bit: ChiakiButton) -> Bool { pressed.contains(bit.rawValue) }
 
     private func touchOverlay(_ g: GeometryProxy, _ s: S) -> some View {
-        ZStack {
-            triggers(s)
-            dpad(s).position(x: store.s.dpadCenter.x * g.size.width,
-                             y: store.s.dpadCenter.y * g.size.height)
-            faceButtons(s).position(x: store.s.faceCenter.x * g.size.width,
-                                    y: store.s.faceCenter.y * g.size.height)
-            stick(s, left: true, label: xbox ? "LS" : "L3")
-                .position(x: store.s.leftStickCenter.x * g.size.width,
-                          y: store.s.leftStickCenter.y * g.size.height)
-            stick(s, left: false, label: xbox ? "RS" : "R3")
-                .position(x: store.s.rightStickCenter.x * g.size.width,
-                          y: store.s.rightStickCenter.y * g.size.height)
-            psButton(g, s)
+        // Every control at its individually saved position (TouchLayout
+        // defaults = old group layout until dragged in the editor).
+        let centers = TouchLayout.centers(settings: store.s, size: g.size, xbox: xbox)
+        let labels = TouchLayout.pillLabels(xbox: xbox)
+        func at(_ id: String) -> CGPoint { centers[id] ?? .zero }
+        return ZStack {
+            ForEach([TouchControlID.l2, TouchControlID.l1, TouchControlID.create,
+                     TouchControlID.touchpad, TouchControlID.options,
+                     TouchControlID.r1, TouchControlID.r2], id: \.self) { id in
+                triggerPill(labels[id]!, s).position(at(id))
+            }
+            ForEach(Array(zip([TouchControlID.dpadUp, TouchControlID.dpadRight,
+                               TouchControlID.dpadDown, TouchControlID.dpadLeft],
+                              [ChiakiButton.dpadUp, .dpadRight, .dpadDown, .dpadLeft])), id: \.0) { id, bit in
+                let arrow = [TouchControlID.dpadUp: "▲", TouchControlID.dpadRight: "▶",
+                             TouchControlID.dpadDown: "▼", TouchControlID.dpadLeft: "◀"][id]!
+                roundButton(arrow, bit, s, fontSize: 24)
+                    .scaleEffect(scale).opacity(isPressed(bit) ? 1 : opacity)
+                    .position(at(id))
+            }
+            ForEach(Array(zip([TouchControlID.triangle, TouchControlID.circle,
+                               TouchControlID.cross, TouchControlID.square],
+                              [ChiakiButton.triangle, .circle, .cross, .square])), id: \.0) { id, bit in
+                let label = xbox
+                    ? [TouchControlID.triangle: "Y", TouchControlID.circle: "B",
+                       TouchControlID.cross: "A", TouchControlID.square: "X"][id]!
+                    : [TouchControlID.triangle: "△", TouchControlID.circle: "○",
+                       TouchControlID.cross: "✕", TouchControlID.square: "□"][id]!
+                roundButton(label, bit, s, fontSize: 28)
+                    .scaleEffect(scale).opacity(isPressed(bit) ? 1 : opacity)
+                    .position(at(id))
+            }
+            stick(s, left: true, label: xbox ? "LS" : "L3").position(at(TouchControlID.leftStick))
+            stick(s, left: false, label: xbox ? "RS" : "R3").position(at(TouchControlID.rightStick))
+            psButton(s).position(at(TouchControlID.ps))
         }
     }
 
-    private func triggers(_ s: S) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: s.w(18)) {
-                triggerPill(xbox ? "LT" : "L2", s)
-                pill(xbox ? "LB" : "L1", .l1, s)
-                Spacer()
-                pill(xbox ? "VIEW" : "CREATE", .share, s)
-                pill(xbox ? "SHARE" : "TOUCHPAD", .touchpad, s)
-                pill(xbox ? "MENU" : "OPTIONS", .options, s)
-                Spacer()
-                pill(xbox ? "RB" : "R1", .r1, s)
-                triggerPill(xbox ? "RT" : "R2", s)
-            }.padding(.horizontal, s.w(40)).padding(.top, s.h(108))
-            Spacer().allowsHitTesting(false)
-        }
-    }
-    private func pill(_ t: String, _ bit: ChiakiButton, _ s: S) -> some View {
-        triggerPill(t, s)
-    }
     private func triggerPill(_ t: String, _ s: S) -> some View {
         let down = pressedPills.contains(t)
         return Text(t).font(s.hf(17)).foregroundStyle(down ? .black : .white).noWrap()
@@ -262,53 +262,6 @@ struct StreamView: View {
             .contentShape(Circle())
     }
 
-    private func dpad(_ s: S) -> some View {
-        let bits: [ChiakiButton] = [.dpadUp, .dpadRight, .dpadDown, .dpadLeft]
-        if xbox {
-            let arrows = ["▲", "▶", "▼", "◀"]
-            return AnyView(ZStack {
-                Circle().fill(Color.black.opacity(0.55))
-                    .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
-                    .frame(width: s.h(160), height: s.h(160))
-                Rectangle().fill(Color(red: 0.16, green: 0.10, blue: 0.24).opacity(0.85))
-                    .frame(width: s.h(52), height: s.h(140))
-                    .overlay(Rectangle().stroke(Color.white.opacity(0.7), lineWidth: 1.5))
-                Rectangle().fill(Color(red: 0.16, green: 0.10, blue: 0.24).opacity(0.85))
-                    .frame(width: s.h(140), height: s.h(52))
-                    .overlay(Rectangle().stroke(Color.white.opacity(0.7), lineWidth: 1.5))
-                ForEach(0..<4, id: \.self) { i in
-                    let a = Double(i) * .pi / 2
-                    Text(arrows[i]).font(.system(size: s.h(20), weight: .bold))
-                        .foregroundStyle(isPressed(bits[i]) ? .black : .white.opacity(0.85))
-                        .frame(width: s.h(52), height: s.h(52))
-                        .background(Circle().fill(isPressed(bits[i]) ? Theme.pink : Color.clear))
-                        .contentShape(Rectangle())
-                        .offset(x: CGFloat(sin(a)) * s.h(54), y: CGFloat(-cos(a)) * s.h(54))
-                }
-            }.frame(width: s.h(176), height: s.h(176)).scaleEffect(scale).opacity(opacity))
-        }
-        let arrows = ["▲", "▶", "▼", "◀"]
-        return AnyView(ZStack {
-            ForEach(0..<4, id: \.self) { i in
-                let a = Double(i) * .pi / 2
-                roundButton(arrows[i], bits[i], s, fontSize: 24)
-                    .offset(x: CGFloat(sin(a)) * s.h(54), y: CGFloat(-cos(a)) * s.h(54))
-            }
-        }.frame(width: s.h(176), height: s.h(176)).scaleEffect(scale).opacity(opacity))
-    }
-
-    private func faceButtons(_ s: S) -> some View {
-        let labels = xbox ? ["Y", "B", "A", "X"] : ["△", "○", "✕", "□"]
-        let bits: [ChiakiButton] = [.triangle, .circle, .cross, .square]
-        return ZStack {
-            ForEach(0..<4, id: \.self) { i in
-                let a = Double(i) * .pi / 2
-                roundButton(labels[i], bits[i], s, fontSize: 28)
-                    .offset(x: CGFloat(sin(a)) * s.h(54), y: CGFloat(-cos(a)) * s.h(54))
-            }
-        }.frame(width: s.h(176), height: s.h(176)).scaleEffect(scale).opacity(opacity)
-    }
-
     private func stick(_ s: S, left: Bool, label: String) -> some View {
         let vx = left ? touch.leftX : touch.rightX
         let vy = left ? touch.leftY : touch.rightY
@@ -324,7 +277,7 @@ struct StreamView: View {
         .contentShape(Circle())
     }
 
-    private func psButton(_ g: GeometryProxy, _ s: S) -> some View {
+    private func psButton(_ s: S) -> some View {
         Group {
             if !xbox, let url = Bundle.main.url(forResource: "ps-logo", withExtension: "png"),
                let img = UIImage(contentsOfFile: url.path) {
@@ -341,7 +294,6 @@ struct StreamView: View {
         .scaleEffect(isPressed(.ps) ? 0.9 : 1)
         .opacity(isPressed(.ps) ? 1 : opacity)
         .contentShape(Circle())
-        .position(x: g.size.width / 2, y: g.size.height * 0.78)
     }
 }
 
@@ -396,10 +348,7 @@ final class StreamHostView: UIView {
 // between buttons reassigns, stick tap = L3/R3 pulse.
 
 struct TouchTrackerConfig: Equatable {
-    var dpadCenter: CGPoint
-    var faceCenter: CGPoint
-    var leftStickCenter: CGPoint
-    var rightStickCenter: CGPoint
+    var settings: AppSettings
     var buttonScale: CGFloat
     var xbox: Bool
 }
@@ -430,10 +379,7 @@ struct TouchTrackerView: UIViewRepresentable {
 }
 
 final class TouchTrackerUIView: UIView {
-    var config = TouchTrackerConfig(
-        dpadCenter: CGPoint(x: 0.125, y: 0.44), faceCenter: CGPoint(x: 0.875, y: 0.44),
-        leftStickCenter: CGPoint(x: 0.18, y: 0.735), rightStickCenter: CGPoint(x: 0.74, y: 0.735),
-        buttonScale: 1, xbox: false)
+    var config = TouchTrackerConfig(settings: AppSettings(), buttonScale: 1, xbox: false)
     var onChange: ((ControllerState, Set<UInt32>, Set<String>, Set<String>) -> Void)?
 
     private struct Assignment {
@@ -482,75 +428,50 @@ final class TouchTrackerUIView: UIView {
         pulseBits.removeAll()
     }
 
-    // Regions mirror the visual overlay geometry exactly.
+    // Regions mirror the visual overlay geometry exactly: centers
+    // come from TouchLayout, so individually dragged buttons are
+    // pressed exactly where they are drawn.
     private func regions() -> [Region] {
         let W = bounds.width, H = bounds.height
         guard W > 0, H > 0 else { return [] }
-        let x = W / 1170, y = H / 658          // S.w / S.h factors
+        let y = H / 658
         let sc = config.buttonScale
+        let centers = TouchLayout.centers(settings: config.settings, size: bounds.size, xbox: config.xbox)
+        let labels = TouchLayout.pillLabels(xbox: config.xbox)
         var out: [Region] = []
-
-        func group(_ c: CGPoint, _ bits: [ChiakiButton], radius: CGFloat, slop: CGFloat) {
-            for (i, bit) in bits.enumerated() {
-                let a = Double(i) * .pi / 2    // up, right, down, left
-                out.append(Region(
-                    control: .button(bit.rawValue, pill: nil),
-                    center: CGPoint(x: c.x * W + CGFloat(sin(a)) * 54 * y * sc,
-                                    y: c.y * H - CGFloat(cos(a)) * 54 * y * sc),
-                    radius: radius * y * sc, halfWidth: nil, slop: slop))
-            }
+        func add(_ id: String, _ control: TouchControl, radius: CGFloat,
+                 halfWidth: CGFloat? = nil, slop: CGFloat) {
+            guard let c = centers[id] else { return }
+            out.append(Region(control: control, center: c, radius: radius,
+                              halfWidth: halfWidth, slop: slop))
         }
-        group(config.dpadCenter, [.dpadUp, .dpadRight, .dpadDown, .dpadLeft],
-              radius: config.xbox ? 26 : 31, slop: 12)
-        group(config.faceCenter, [.triangle, .circle, .cross, .square],
-              radius: 31, slop: 10)
-        out.append(Region(control: .stick(left: true, label: config.xbox ? "LS" : "L3"),
-                          center: CGPoint(x: config.leftStickCenter.x * W,
-                                          y: config.leftStickCenter.y * H),
-                          radius: 56 * y * sc, halfWidth: nil, slop: 16))
-        out.append(Region(control: .stick(left: false, label: config.xbox ? "RS" : "R3"),
-                          center: CGPoint(x: config.rightStickCenter.x * W,
-                                          y: config.rightStickCenter.y * H),
-                          radius: 56 * y * sc, halfWidth: nil, slop: 16))
+        for (id, bit) in [(TouchControlID.dpadUp, ChiakiButton.dpadUp),
+                          (TouchControlID.dpadRight, .dpadRight),
+                          (TouchControlID.dpadDown, .dpadDown),
+                          (TouchControlID.dpadLeft, .dpadLeft),
+                          (TouchControlID.triangle, .triangle),
+                          (TouchControlID.circle, .circle),
+                          (TouchControlID.cross, .cross),
+                          (TouchControlID.square, .square)] {
+            add(id, .button(bit.rawValue, pill: nil), radius: 31 * y * sc, slop: 10)
+        }
+        add(TouchControlID.leftStick, .stick(left: true, label: config.xbox ? "LS" : "L3"),
+            radius: 56 * y * sc, slop: 16)
+        add(TouchControlID.rightStick, .stick(left: false, label: config.xbox ? "RS" : "R3"),
+            radius: 56 * y * sc, slop: 16)
         // PS button: 62pt, NOT buttonSize-scaled (matches visual).
-        out.append(Region(control: .button(ChiakiButton.ps.rawValue, pill: nil),
-                          center: CGPoint(x: W / 2, y: H * 0.78),
-                          radius: 31 * y, halfWidth: nil, slop: 10))
-
-        // Trigger pills row: padding s.w(40), top s.h(108), height
-        // s.h(30), spacing s.w(18), label + s.w(22) padding per side.
-        let pillY = 123 * y, pillHalfH = 15 * y, spacing = 18 * x
-        func pillWidth(_ label: String) -> CGFloat {
-            var font = UIFont.systemFont(ofSize: 17 * y, weight: .semibold)
-            if let d = font.fontDescriptor.withSymbolicTraits(.traitCondensed) {
-                font = UIFont(descriptor: d, size: 17 * y)
-            }
-            return (label as NSString).size(withAttributes: [.font: font]).width + 44 * x
+        add(TouchControlID.ps, .button(ChiakiButton.ps.rawValue, pill: nil),
+            radius: 31 * y, slop: 10)
+        for (id, control) in [(TouchControlID.l2, TouchControl.trigger(left: true, label: labels[TouchControlID.l2]!)),
+                              (TouchControlID.r2, .trigger(left: false, label: labels[TouchControlID.r2]!)),
+                              (TouchControlID.l1, .button(ChiakiButton.l1.rawValue, pill: labels[TouchControlID.l1]!)),
+                              (TouchControlID.r1, .button(ChiakiButton.r1.rawValue, pill: labels[TouchControlID.r1]!)),
+                              (TouchControlID.create, .button(ChiakiButton.share.rawValue, pill: labels[TouchControlID.create]!)),
+                              (TouchControlID.touchpad, .button(ChiakiButton.touchpad.rawValue, pill: labels[TouchControlID.touchpad]!)),
+                              (TouchControlID.options, .button(ChiakiButton.options.rawValue, pill: labels[TouchControlID.options]!))] {
+            add(id, control, radius: 15 * y,
+                halfWidth: TouchLayout.pillWidth(labels[id]!, size: bounds.size) / 2, slop: 8)
         }
-        func pill(_ control: TouchControl, _ label: String, centerX: CGFloat) {
-            out.append(Region(control: control, center: CGPoint(x: centerX, y: pillY),
-                              radius: pillHalfH, halfWidth: pillWidth(label) / 2, slop: 8))
-        }
-        let l2 = config.xbox ? "LT" : "L2", l1 = config.xbox ? "LB" : "L1"
-        let create = config.xbox ? "VIEW" : "CREATE"
-        let pad = config.xbox ? "SHARE" : "TOUCHPAD"
-        let options = config.xbox ? "MENU" : "OPTIONS"
-        let r1 = config.xbox ? "RB" : "R1", r2 = config.xbox ? "RT" : "R2"
-        var cx = 40 * x + pillWidth(l2) / 2
-        pill(.trigger(left: true, label: l2), l2, centerX: cx)
-        cx += pillWidth(l2) / 2 + spacing + pillWidth(l1) / 2
-        pill(.button(ChiakiButton.l1.rawValue, pill: l1), l1, centerX: cx)
-        cx = W - 40 * x - pillWidth(r2) / 2
-        pill(.trigger(left: false, label: r2), r2, centerX: cx)
-        cx -= pillWidth(r2) / 2 + spacing + pillWidth(r1) / 2
-        pill(.button(ChiakiButton.r1.rawValue, pill: r1), r1, centerX: cx)
-        let centerTotal = pillWidth(create) + pillWidth(pad) + pillWidth(options) + 2 * spacing
-        cx = (W - centerTotal) / 2 + pillWidth(create) / 2
-        pill(.button(ChiakiButton.share.rawValue, pill: create), create, centerX: cx)
-        cx += pillWidth(create) / 2 + spacing + pillWidth(pad) / 2
-        pill(.button(ChiakiButton.touchpad.rawValue, pill: pad), pad, centerX: cx)
-        cx += pillWidth(pad) / 2 + spacing + pillWidth(options) / 2
-        pill(.button(ChiakiButton.options.rawValue, pill: options), options, centerX: cx)
         return out
     }
 
@@ -579,8 +500,10 @@ final class TouchTrackerUIView: UIView {
                 pills.insert(label)
             case .stick(let left, let label):
                 sticks.insert(label)
-                let c = left ? config.leftStickCenter : config.rightStickCenter
-                let center = CGPoint(x: c.x * bounds.width, y: c.y * bounds.height)
+                let centers = TouchLayout.centers(settings: config.settings,
+                                                  size: bounds.size, xbox: config.xbox)
+                let center = centers[left ? TouchControlID.leftStick
+                                          : TouchControlID.rightStick] ?? .zero
                 let r = max(56 * y * config.buttonScale, 1)
                 let vx = Int16(clamping: Int(max(-1, min(1, (a.current.x - center.x) / r)) * 32767))
                 let vy = Int16(clamping: Int(max(-1, min(1, (a.current.y - center.y) / r)) * 32767))
