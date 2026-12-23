@@ -1,46 +1,166 @@
 import Foundation
 
-// MARK: - Chiaki integration seam (STUB — no streaming yet)
+// MARK: - Chiaki integration seam
 //
-// The real build links chiaki-ng (same core as the dashboard APK's PS stream)
-// as a C library + a thin Swift wrapper. This protocol is the contract the UI
-// talks to so screens can be built/tested before the native core lands.
-// See README "Chiaki integration" for the exact steps. Do not fake a stream:
-// the stub reports .notImplemented honestly.
+// UI talks to ChiakiBridge only. Two implementations:
+//  - StubChiakiBridge: default build (no native lib linked). Reports
+//    .notImplemented / throws .notLinked honestly. Never fakes a stream.
+//  - NativeChiakiBridge: chiaki build only (#if CHIAKI_NATIVE_LINKED,
+//    project.chiaki.yml overlay + Native/ CMake). Wraps the C seam in
+//    Native/ChiakiNative/include/srp_chiaki.h over pinned chiaki-ng
+//    (same pin as Squirtle Dashboard's LAN stream). See CHIAKI.md.
+//
+// Pairing keys (regist_key + morning) live in Keychain via
+// PairedHostStore only — never UserDefaults, never logs. The 8-digit
+// Link Device PIN is used once and never stored.
 
 struct PS5Console: Identifiable, Equatable {
     var id: String; var name: String; var host: String; var isPS5: Bool
+    var state: Int = 0          // 0 unknown, 1 ready, 2 standby
+    var requestPort: Int = 0
 }
+
+/// Button bits match ChiakiControllerButton (controller.h) / SRP_BTN_*.
+enum ChiakiButton: UInt32 {
+    case cross = 1, circle = 2, square = 4, triangle = 8
+    case dpadLeft = 16, dpadRight = 32, dpadUp = 64, dpadDown = 128
+    case l1 = 256, r1 = 512, l3 = 1024, r3 = 2048
+    case options = 4096, share = 8192, touchpad = 16384, ps = 32768
+}
+
 struct ControllerState: Equatable {
-    var buttons: UInt32 = 0          // Chiaki button bits: Cross 1 ... PS 32768
-    var leftX: Int16 = 0; var leftY: Int16 = 0; var rightX: Int16 = 0; var rightY: Int16 = 0
+    var buttons: UInt32 = 0
+    var leftX: Int16 = 0; var leftY: Int16 = 0   // Y positive = down (chiaki)
+    var rightX: Int16 = 0; var rightY: Int16 = 0
     var l2: UInt8 = 0; var r2: UInt8 = 0
+
+    static let idle = ControllerState()
+
+    /// Union of two input sources (physical controller + touch overlay):
+    /// buttons OR, triggers max, sticks take the larger magnitude.
+    func merged(with other: ControllerState) -> ControllerState {
+        func stick(_ a: Int16, _ b: Int16) -> Int16 {
+            abs(Int32(a)) >= abs(Int32(b)) ? a : b
+        }
+        return ControllerState(
+            buttons: buttons | other.buttons,
+            leftX: stick(leftX, other.leftX), leftY: stick(leftY, other.leftY),
+            rightX: stick(rightX, other.rightX), rightY: stick(rightY, other.rightY),
+            l2: max(l2, other.l2), r2: max(r2, other.r2))
+    }
+
+    /// Radial deadzone per stick; percent is the settings value (0...100).
+    func applyingDeadzone(leftPercent: Double, rightPercent: Double) -> ControllerState {
+        func apply(_ x: Int16, _ y: Int16, _ pct: Double) -> (Int16, Int16) {
+            let dz = min(max(pct, 0), 90) / 100.0
+            let fx = Double(x) / 32767.0, fy = Double(y) / 32767.0
+            let mag = (fx * fx + fy * fy).squareRoot()
+            if mag <= dz || mag == 0 { return (0, 0) }
+            let scale = min((mag - dz) / (1 - dz), 1) / mag
+            return (Int16(clamping: Int(fx * scale * 32767)),
+                    Int16(clamping: Int(fy * scale * 32767)))
+        }
+        var out = self
+        (out.leftX, out.leftY) = apply(leftX, leftY, leftPercent)
+        (out.rightX, out.rightY) = apply(rightX, rightY, rightPercent)
+        return out
+    }
+
+    /// Guest permission filter: blocked buttons are removed before the
+    /// state reaches the host session (and hidden in guest UI entirely).
+    func filtering(blockPS: Bool, blockOptions: Bool, blockShare: Bool) -> ControllerState {
+        var out = self
+        if blockPS { out.buttons &= ~ChiakiButton.ps.rawValue }
+        if blockOptions { out.buttons &= ~ChiakiButton.options.rawValue }
+        if blockShare { out.buttons &= ~ChiakiButton.share.rawValue }
+        return out
+    }
 }
+
+/// Stream profile from the UI quality string. Table mirrors
+/// srp_parse_quality in Native/ChiakiNative/src/srp_pure.c (unit-tested
+/// on Linux); keep the two in sync.
+struct VideoProfile: Equatable {
+    var width: Int; var height: Int; var fps: Int; var bitrateKbps: Int
+    var codec: Int  // 0 H.264, 1 H.265, 2 H.265 HDR (ChiakiCodec)
+
+    init?(quality: String, isPS5: Bool, hdr: Bool) {
+        let table: [String: (Int, Int, Int, Int)] = [
+            "1080p60": (1920, 1080, 60, 15000), "1080p30": (1920, 1080, 30, 10000),
+            "720p60": (1280, 720, 60, 10000), "720p30": (1280, 720, 30, 6000),
+            "540p60": (960, 540, 60, 6000), "540p30": (960, 540, 30, 3000),
+            "360p30": (640, 360, 30, 2000),
+        ]
+        guard let v = table[quality] else { return nil }
+        width = v.0; height = v.1; fps = v.2; bitrateKbps = v.3
+        codec = !isPS5 ? 0 : (hdr ? 2 : 1)  // H.265 Remote Play is PS5-only
+    }
+}
+
 enum StreamEvent {
     case connected, disconnected(reason: String), rumble(left: UInt8, right: UInt8)
     case videoFrame(Data), audioFrame(Data), notImplemented
+    case loginPinRequest(incorrect: Bool), nickname(String)
+    case audioHeader(channels: Int, sampleRate: Int, frameSize: Int)
+    case log(String)
+}
+
+enum ChiakiError: Error, Equatable {
+    case notLinked              // native chiaki not in this build
+    case invalidPIN             // not 8 digits
+    case needsPSNAccountID      // PS5 registration requires it
+    case pairingFailed
+    case noPairedHost           // startStream before pair / keys missing
+    case streamFailed(String)
+    case unknownQuality(String)
 }
 
 protocol ChiakiBridge: AnyObject {
     var onEvent: ((StreamEvent) -> Void)? { get set }
+    /// LAN discovery (UDP broadcast, PS5 9302 / PS4 987). Empty in stub.
     func discover() async -> [PS5Console]
-    /// Pair with the 8-digit Link Device code. SharePlay must be enabled for
-    /// the account and Remote Play turned on. PIN is used once, never stored.
-    func pair(console: PS5Console, pin: String) async throws
+    /// Pair with the 8-digit Link Device code (Remote Play on; PIN used
+    /// once, never stored). PS5 also needs the 8-byte PSN account ID.
+    /// On success keys are saved to Keychain via PairedHostStore.
+    func pair(console: PS5Console, pin: String, psnAccountID: Data?) async throws
     func startStream(console: PS5Console, quality: String, hdr: Bool) async throws
     func stopStream()
     func sendController(_ state: ControllerState)
+    /// Answer a .loginPinRequest event only (see srp_set_login_pin note).
+    func setLoginPin(_ pin: String)
+    func requestIDR()
     func wake(console: PS5Console)
+}
+
+extension ChiakiBridge {
+    func pair(console: PS5Console, pin: String) async throws {
+        try await pair(console: console, pin: pin, psnAccountID: nil)
+    }
+    func setLoginPin(_ pin: String) {}
+    func requestIDR() {}
 }
 
 final class StubChiakiBridge: ChiakiBridge {
     var onEvent: ((StreamEvent) -> Void)?
     func discover() async -> [PS5Console] { [] }
-    func pair(console: PS5Console, pin: String) async throws { onEvent?(.notImplemented) }
-    func startStream(console: PS5Console, quality: String, hdr: Bool) async throws { onEvent?(.notImplemented) }
+    func pair(console: PS5Console, pin: String, psnAccountID: Data?) async throws {
+        onEvent?(.notImplemented); throw ChiakiError.notLinked
+    }
+    func startStream(console: PS5Console, quality: String, hdr: Bool) async throws {
+        onEvent?(.notImplemented); throw ChiakiError.notLinked
+    }
     func stopStream() {}
     func sendController(_ state: ControllerState) {}
     func wake(console: PS5Console) {}
+}
+
+/// The bridge the app should use: native when linked, stub otherwise.
+func makeChiakiBridge() -> ChiakiBridge {
+    #if CHIAKI_NATIVE_LINKED
+    return NativeChiakiBridge()
+    #else
+    return StubChiakiBridge()
+    #endif
 }
 
 // MARK: - Guest/host relay seam (STUB)
@@ -51,6 +171,7 @@ final class StubChiakiBridge: ChiakiBridge {
 // never expire, refreshing invalidates the old code. Queue max is fixed at 3.
 // Host stays on Host settings; game screen is on the PS5 TV. Active gameplay
 // on the guest must never be blocked or obscured by overlays.
+// Next milestone after the Chiaki stream is device-verified; see CHIAKI.md.
 protocol RelayBridge: AnyObject {
     func hostSession(code: String) async throws
     func joinSession(code: String) async throws
