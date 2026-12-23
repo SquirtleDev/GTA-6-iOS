@@ -23,6 +23,8 @@ struct ContentView: View {
     @State private var showTouchEditor: Bool
     @State private var showScheme: Bool
     @State private var showWatch: Bool
+    @State private var selectedRow = 0
+    @State private var toast: GTAToast?
 
     init() {
         // Preview-seed screens for simulator screenshots (see PreviewSeed).
@@ -48,6 +50,10 @@ struct ContentView: View {
         _showScheme = State(initialValue:
             PreviewSeed.screen?.hasPrefix("scheme") == true)
         _showWatch = State(initialValue: PreviewSeed.screen == "watch")
+        _toast = State(initialValue: PreviewSeed.screen == "toast"
+            ? GTAToast(title: "NO PS5 FOUND", subtitle: "Pairing failed",
+                       message: "No console answered on this WiFi. Same network as the PS5, Remote Play on, then try again.")
+            : nil)
     }
 
     var body: some View {
@@ -59,13 +65,14 @@ struct ContentView: View {
                     Text("SETTINGS").font(s.hf(27)).foregroundStyle(.white).noWrap()
                         .padding(.top, s.h(14))
                     tabBar(s).padding(.top, s.h(7))
-                    TabContent(tab: tab, s: s, popup: $popup,
+                    TabContent(tab: tab, s: s, selected: $selectedRow, popup: $popup,
                                showTouchEditor: $showTouchEditor, showScheme: $showScheme,
                                showWatch: $showWatch)
                     Spacer(minLength: 0)
                 }
                 .padding(.leading, s.w(21) + s.safeLeading)
                 footer(s)
+                ToastOverlay(toast: $toast, s: s)
             }
         }
         .task { _ = await sharedChiakiBridge.discover() }
@@ -116,7 +123,9 @@ struct ContentView: View {
         VStack {
             Spacer()
             HStack(alignment: .bottom) {
-                Text("\((Tab.allCases.firstIndex(of: tab) ?? 0) + 1) / \(Tab.allCases.count)")
+                // Bottom-left = selected item position within this tab's
+                // list (1/8, 2/8... as you move down), NOT the tab number.
+                Text("\(selectedRow + 1) / \(rowCount)")
                     .font(s.f(16)).foregroundStyle(Theme.lavender).noWrap()
                 Spacer()
                 HStack(spacing: s.w(28)) { footerPrompts(s) }
@@ -126,20 +135,36 @@ struct ContentView: View {
         }
     }
 
+    private var rowCount: Int {
+        switch tab {
+        case .guest: return 8
+        case .video, .controller: return 6
+        case .audio: return 5
+        case .controls: return 9
+        case .host: return 15
+        }
+    }
+    private func back() {
+        if tab != .guest { tab = .guest; MenuSounds.shared.play(.backCancel) }
+        else {
+            toast = GTAToast(title: "ALREADY HOME",
+                             message: "You're on the first tab. L1 / R1 switch tabs.")
+        }
+    }
     @ViewBuilder private func footerPrompts(_ s: S) -> some View {
         switch tab {
         case .guest:
             FooterPrompt(label: "JOIN", symbol: "✕", s: s) {
                 MenuSounds.shared.play(.select); popup = .joinCode
             }
-            FooterPrompt(label: "BACK", symbol: "○", s: s) { MenuSounds.shared.play(.backExit) }
+            FooterPrompt(label: "BACK", symbol: "○", s: s) { back() }
         case .video, .audio:
             FooterPrompt(label: "RESTORE DEFAULT", symbol: "□", s: s) { restoreDefault() }
-            FooterPrompt(label: "BACK", symbol: "○", s: s) { MenuSounds.shared.play(.backExit) }
+            FooterPrompt(label: "BACK", symbol: "○", s: s) { back() }
         case .controller, .controls:
             FooterPrompt(label: "RESTORE ALL", symbol: "△", s: s) { restoreAll() }
             FooterPrompt(label: "RESTORE DEFAULT", symbol: "□", s: s) { restoreDefault() }
-            FooterPrompt(label: "BACK", symbol: "○", s: s) { MenuSounds.shared.play(.backExit) }
+            FooterPrompt(label: "BACK", symbol: "○", s: s) { back() }
         case .host:
             FooterPrompt(label: "REFRESH CODE", symbol: "△", s: s) {
                 store.refreshJoinCode(); MenuSounds.shared.play(.select)
@@ -148,7 +173,7 @@ struct ContentView: View {
                 UIPasteboard.general.string = store.s.joinCode
                 MenuSounds.shared.play(.select)
             }
-            FooterPrompt(label: "BACK", symbol: "○", s: s) { MenuSounds.shared.play(.backExit) }
+            FooterPrompt(label: "BACK", symbol: "○", s: s) { back() }
         }
     }
 
