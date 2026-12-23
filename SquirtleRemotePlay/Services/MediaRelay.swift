@@ -161,6 +161,9 @@ final class MediaRelay: ObservableObject {
 
     // MARK: Guest
 
+    /// Guest screenshot: ask host for a keyframe to capture.
+    func requestGuestIDR() { guestSession?.sendIDRRequestPublic() }
+
     func startGuest(code: String) {
         guard guestKey != code else { return }
         stopGuest()
@@ -708,6 +711,7 @@ final class MediaSession {
         }
     }
 
+    func sendIDRRequestPublic() { sendIDRRequest() }
     private func sendIDRRequest() {
         // UDP if locked, MQTT as backup (QoS0 either way, throttled
         // host-side). Guest -> host only.
