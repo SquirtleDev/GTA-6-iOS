@@ -2,6 +2,7 @@ import Foundation
 import AVFoundation
 import CoreMedia
 import VideoToolbox
+import UIKit
 
 /// Annex-B (H.264/H.265) -> AVSampleBufferDisplayLayer decode path.
 ///
@@ -18,6 +19,15 @@ import VideoToolbox
 /// splitting rules mirror srp_annexb_for_each, unit-tested on Linux.
 final class VideoSampleDecoder {
     let displayLayer = AVSampleBufferDisplayLayer()
+    /// Real upscale/framegen renderer. When active, frames decode
+    /// via VTDecompressionSession to pixel buffers and render in
+    /// Metal; when off/auto-disabled the proven display-layer path
+    /// below is untouched.
+    let enhancer = FrameEnhancer()
+    private var vtSession: VTDecompressionSession?
+    private var vtFormat: CMVideoFormatDescription?
+    private var enqueueCount = 0
+    private var vtFailed = false
 
     private var formatDescription: CMVideoFormatDescription?
     private var parameterSets: [Int: Data] = [:]  // nalType -> bytes
@@ -48,7 +58,35 @@ final class VideoSampleDecoder {
         }
     }
 
+    /// Attach display + Metal layers to a host view, aspect honored.
+    func attach(to view: UIView, aspect: String) {
+        enhancer.apply(EnhanceConfig.current())
+        enhancer.aspect = aspect
+        enhancer.onLog = onLog
+        enhancer.onAutoDisable = { [weak self] in self?.vtFailed = true }
+        for layer in [displayLayer, enhancer.metalLayer] as [CALayer] {
+            if layer.superlayer !== view.layer { view.layer.addSublayer(layer) }
+        }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        displayLayer.frame = view.bounds
+        enhancer.metalLayer.frame = view.bounds
+        displayLayer.videoGravity = aspect == "Fill" ? .resizeAspectFill
+            : aspect == "Stretch" ? .resize : .resizeAspect
+        let scale = view.window?.screen.scale ?? UIScreen.main.scale
+        displayLayer.contentsScale = scale
+        var dw = view.bounds.width * scale, dh = view.bounds.height * scale
+        if dw > 1920 { dh *= 1920 / dw; dw = 1920 }
+        enhancer.metalLayer.drawableSize = CGSize(width: max(dw,1), height: max(dh,1))
+        enhancer.metalLayer.contentsScale = scale
+        displayLayer.isHidden = enhancer.active
+        enhancer.metalLayer.isHidden = !enhancer.active
+        CATransaction.commit()
+    }
+
     func reset() {
+        enhancer.reset()
+        if let vtSession { VTDecompressionSessionInvalidate(vtSession) }
+        vtSession = nil; vtFormat = nil; vtFailed = false
         formatDescription = nil
         parameterSets = [:]
         codec = -1
@@ -159,12 +197,24 @@ final class VideoSampleDecoder {
                                  Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         }
 
+        enqueueCount += 1
+        if enqueueCount % 30 == 0 { enhancer.apply(EnhanceConfig.current()) }
+        if enhancer.active {
+            if vtFailed { vtFailed = false; return false }  // IDR after fallback
+            return decodeEnhanced(sample, format: format)
+        }
         if displayLayer.status == .failed {
             onLog?("video layer failed: \(String(describing: displayLayer.error)) — flushing, IDR")
             displayLayer.flushAndRemoveImage()
             return false
         }
         displayLayer.enqueue(sample)
+        enqueueCount += 1
+        if enqueueCount % 30 == 0 { enhancer.apply(EnhanceConfig.current()) }
+        if enhancer.active {
+            if vtFailed { vtFailed = false; return false }  // IDR after fallback
+            return decodeEnhanced(sample, format: format)
+        }
         if displayLayer.status == .failed {
             onLog?("video layer failed on enqueue: \(String(describing: displayLayer.error))")
             displayLayer.flushAndRemoveImage()
@@ -175,6 +225,53 @@ final class VideoSampleDecoder {
             onLog?("first video frame queued (\(payload.count) bytes)")
         }
         return !requestIDR
+    }
+
+    private func decodeEnhanced(_ sample: CMSampleBuffer,
+                                format: CMVideoFormatDescription) -> Bool {
+        if vtSession == nil || vtFormat == nil ||
+            !CMFormatDescriptionEqual(vtFormat!, otherFormatDescription: format) {
+            if let vtSession { VTDecompressionSessionInvalidate(vtSession) }
+            vtSession = nil; vtFormat = format
+            let attrs: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String:
+                    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelBufferMetalCompatibilityKey as String: true,
+            ]
+            var session: VTDecompressionSession?
+            let status = VTDecompressionSessionCreate(
+                allocator: kCFAllocatorDefault, formatDescription: format,
+                decoderSpecification: nil,
+                imageBufferAttributes: attrs as CFDictionary,
+                outputCallback: nil, decompressionSessionOut: &session)
+            guard status == noErr, let session else {
+                onLog?("enhance VT session failed (\(status)) — plain path")
+                vtFailed = true
+                return false
+            }
+            vtSession = session
+            onLog?("enhance decode session up")
+        }
+        guard let vtSession else { return false }
+        let enhancer = self.enhancer
+        var infoFlags = VTDecodeInfoFlags()
+        let status = VTDecompressionSessionDecodeFrame(
+            vtSession, sampleBuffer: sample,
+            flags: [._EnableAsynchronousDecompression],
+            infoFlagsOut: &infoFlags) { status, _, imageBuffer, _, _ in
+                if status == noErr, let imageBuffer {
+                    enhancer.submit(imageBuffer)
+                }
+            }
+        if status != noErr {
+            onLog?("enhance decode failed (\(status)) — IDR")
+            return false
+        }
+        if !loggedFirstFrame {
+            loggedFirstFrame = true
+            onLog?("first enhanced frame decoding")
+        }
+        return true
     }
 
     private func makeFormatDescription(isHEVC: Bool) -> CMVideoFormatDescription? {
