@@ -603,7 +603,7 @@ struct TabContent: View {
                      "H.264 is the default. H.265 is smaller and cleaner if it works on your connection. HDR needs H.265."], true)
         case (.video, 2):
             return ("UPSCALE",
-                    ["Real GPU upscale: Sharp = CAS adaptive sharpening (default), MetalFX/FSR-style = Apple MetalFX spatial scaler + sharpen, Bilinear = plain smoothing.",
+                    ["Real GPU upscale: MetalFX = Apple MetalFX spatial scaler + sharpen (default, best quality), FSR-style = same path, stronger sharpen, Sharp = CAS adaptive sharpening, Bilinear = plain smoothing.",
                      "Costs battery. Auto-Disable If Slow falls back if the phone can't keep up."], true)
         case (.video, 3):
             return ("FRAME GEN",
