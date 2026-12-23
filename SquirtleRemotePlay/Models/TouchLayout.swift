@@ -99,6 +99,13 @@ enum TouchLayout {
             cx += w(id) / 2 + spacing
         }
 
+        // Left-Handed Flip: mirror every control horizontally
+        // (drawn + touch tracker both resolve through here, so
+        // they stay matched). Individually dragged positions
+        // below still win over the mirrored defaults.
+        if s.leftHandedFlip {
+            for (id, p) in out { out[id] = CGPoint(x: W - p.x, y: p.y) }
+        }
         // Individually dragged positions win over defaults.
         if let saved = s.buttonPositions {
             for (id, p) in saved where out[id] != nil {
