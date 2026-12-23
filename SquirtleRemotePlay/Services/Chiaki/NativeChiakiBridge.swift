@@ -15,6 +15,7 @@ final class NativeChiakiBridge: ChiakiBridge {
     var onEvent: ((StreamEvent) -> Void)?
     var onFrameTap: ((Data, Int) -> Void)?
     var onAudioTap: ((Data, Int, Int) -> Void)?
+    var onRumbleTap: ((UInt8, UInt8) -> Void)?
     var forwardingEnabled = false
     private let logLock = NSLock()
     private var suppressedLogs = 0
@@ -305,8 +306,11 @@ private let srpAudioPCMCallback: @convention(c) (UnsafePointer<UInt8>?, Int, Uns
 
 private let srpRumbleCallback: @convention(c) (Int32, Int32, UnsafeMutableRawPointer?) -> Void = { left, right, user in
     guard let bridge = bridge(from: user) else { return }
-    bridge.controllerInput.playRumble(left: UInt8(clamping: left),
-                                      right: UInt8(clamping: right))
+    let l = UInt8(clamping: left), r = UInt8(clamping: right)
+    bridge.controllerInput.playRumble(left: l, right: r)
+    // Guest feels it too: forward over the media path while a
+    // guest is active (host keeps vibrating locally as well).
+    if bridge.forwardingEnabled { bridge.onRumbleTap?(l, r) }
 }
 
 /// Read a fixed-size C char array field (tuple in Swift) as a String.
