@@ -45,6 +45,7 @@ struct PopupView: View {
                     Spacer()
                 }
                 .padding(.leading, s.w(295))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 // Prompts overlay: code popups sit above the number pad
                 // (keyboard shrinks the layout, so anchor from the top).
                 VStack {
@@ -59,6 +60,7 @@ struct PopupView: View {
                     }
                 }
                 .padding(.trailing, s.w(24))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .ignoresSafeArea()
