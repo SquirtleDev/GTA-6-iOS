@@ -86,17 +86,17 @@ struct ContentView: View {
     }
 
     private func tabBar(_ s: S) -> some View {
-        HStack(spacing: s.w(3)) { // tight gaps, reference fill, never clear
+        HStack(spacing: 0) { // contiguous slanted tabs like preview, never clear
             ShoulderChip(label: "L1", s: s).onTapGesture { stepTab(-1) }
             ForEach(Tab.allCases, id: \.self) { t in
                 Text(t.rawValue)
                     .font(s.hf(15))
                     .foregroundStyle(t == tab ? Theme.darkText : .white)
                     .noWrap()
-                    .padding(.horizontal, s.w(11))
+                    .padding(.horizontal, s.w(9))
                     .frame(height: s.h(18))
                     .background(Parallelogram(slant: s.w(6))
-                        .fill(t == tab ? Color.white : Theme.tabFill))
+                        .fill(t == tab ? Theme.selectedBar : Theme.tabFill))
                     .overlay(Parallelogram(slant: s.w(6))
                         .stroke(t == tab ? Color.clear : Color.white.opacity(0.55), lineWidth: 1))
                     .onTapGesture { if t != tab { tab = t; MenuSounds.shared.play(.tab) } }
@@ -230,7 +230,7 @@ struct WatchFullscreenView: View {
                             .font(s.f(16)).foregroundStyle(Theme.lavender).noWrap()
                     }
                 }
-                .padding(.horizontal, s.w(24)).padding(.vertical, s.h(18))
+                .padding(.horizontal, s.w(24)).padding(.top, s.h(18)).padding(.bottom, s.h(36))
             }
         }.ignoresSafeArea()
     }
