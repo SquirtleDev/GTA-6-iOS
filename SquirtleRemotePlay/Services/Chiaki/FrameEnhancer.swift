@@ -131,8 +131,17 @@ final class FrameEnhancer: NSObject {
         updateDisplayLink()
     }
 
+    /// Media time of the last decoded frame VT handed us.
+    /// The decoder watches this: frames flowing in but nothing
+    /// submitted for >2 s = VT session dead = frozen picture,
+    /// fall back to the plain path instead of freezing forever.
+    var lastSubmitAt: Double {
+        lock.lock(); defer { lock.unlock() }
+        return lastArrival
+    }
+
     func reset() {
-        lock.lock(); frames = []; lock.unlock()
+        lock.lock(); frames = []; lastArrival = 0; lock.unlock()
         motionForTime = -1
         submittedCount = 0; renderedFrames = 0; firstSubmitAt = 0
     }
