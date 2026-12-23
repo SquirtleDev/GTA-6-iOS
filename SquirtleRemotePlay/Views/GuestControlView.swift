@@ -9,8 +9,10 @@ import QuartzCore
 /// moving knob, 30pt pills, buttonSize/7 scale, buttonOpacity/10
 /// opacity, PS/Xbox labels. Blocked buttons (PS/Options/Create per
 /// settings) are hidden AND removed from the touch tracker, so an
-/// invisible button can never steal a tap. Status sits bottom-center,
-/// clear of the pill row (the old top-center text overlapped TOUCHPAD).
+/// invisible button can never steal a tap. Status pill NEVER blocks
+/// gameplay: full pill only while connecting/waiting/error and for
+/// 4s after a state change once video is live, then it collapses to
+/// a tiny dot at the bottom edge (stats overlay = one tiny line).
 struct GuestControlView: View {
     @EnvironmentObject var store: SettingsStore
     @ObservedObject var relay = RelayService.shared
@@ -20,6 +22,8 @@ struct GuestControlView: View {
     @State private var pressed: Set<UInt32> = []
     @State private var pressedPills: Set<String> = []
     @State private var activeSticks: Set<String> = []
+    @State private var pillExpanded = true
+    @State private var pillHideTask: Task<Void, Never>?
 
     /// Control only when active AND host granted Control.
     /// Queued / View permission = queue-watch view-only:
@@ -82,14 +86,41 @@ struct GuestControlView: View {
                     }
                     Spacer()
                     statusPill(s)
+                        .animation(.easeInOut(duration: 0.3), value: pillExpanded)
                 }.padding(.horizontal, s.w(20)).padding(.vertical, s.h(14))
             }
         }.ignoresSafeArea()
-        .onDisappear { relay.sendGuestInput(.idle) }
+        .onAppear { schedulePillHide() }
+        .onChange(of: pillStateKey) { _, _ in
+            pillExpanded = true
+            schedulePillHide()
+        }
+        .onDisappear { pillHideTask?.cancel(); relay.sendGuestInput(.idle) }
     }
 
-    /// One clear status line, bottom-center below the PS button —
-    /// never overlapping the pill row or controls.
+    /// State identity for pill re-expansion. Deliberately excludes
+    /// fps/sent counters, which change constantly and would keep
+    /// the pill on screen forever.
+    private var pillStateKey: String {
+        "\(relay.guestState)-\(canControl)-\(media.guestVideoLive)-\(relay.isQueued)"
+    }
+
+    private func schedulePillHide() {
+        pillHideTask?.cancel()
+        // Only auto-hide once video is live; connecting / waiting /
+        // error states keep the full pill so the guest knows why
+        // there is no picture yet.
+        guard media.guestVideoLive else { pillExpanded = true; return }
+        pillHideTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if !Task.isCancelled { pillExpanded = false }
+        }
+    }
+
+    /// Status pill: full while connecting or just after a state
+    /// change, then minimized so it never blocks gameplay — a tiny
+    /// dot at the bottom edge, or one small stats line when the
+    /// Stats Overlay setting is on. Hit-testing always off.
     private func statusPill(_ s: S) -> some View {
         let active = relay.guestState == .active
         let title = canControl ? "YOU HAVE CONTROL"
@@ -102,14 +133,25 @@ struct GuestControlView: View {
         }
         if let ms = relay.guestLatencyMs { sub += " · relay \(ms) ms" }
         if active { sub += " · sent \(relay.guestInputsSent)" }
-        return VStack(spacing: s.h(2)) {
-            Text(title).font(s.hf(20))
-                .foregroundStyle(active ? Theme.pink : .white).noWrap()
-            Text(sub).font(s.f(14)).foregroundStyle(Theme.lavender).noWrap()
+        return Group {
+            if pillExpanded || !media.guestVideoLive {
+                VStack(spacing: s.h(2)) {
+                    Text(title).font(s.hf(20))
+                        .foregroundStyle(active ? Theme.pink : .white).noWrap()
+                    Text(sub).font(s.f(14)).foregroundStyle(Theme.lavender).noWrap()
+                }
+                .padding(.horizontal, s.w(22)).padding(.vertical, s.h(8))
+                .background(Capsule().fill(Color.black.opacity(0.6)))
+                .overlay(Capsule().stroke(Color.white.opacity(0.5), lineWidth: 1))
+            } else if store.s.statsOverlay {
+                Text(sub).font(s.f(10)).foregroundStyle(.white.opacity(0.75)).noWrap()
+                    .padding(.horizontal, s.w(10)).padding(.vertical, s.h(2))
+                    .background(Capsule().fill(Color.black.opacity(0.35)))
+            } else {
+                Circle().fill(Theme.pink.opacity(0.55))
+                    .frame(width: s.h(6), height: s.h(6))
+            }
         }
-        .padding(.horizontal, s.w(22)).padding(.vertical, s.h(8))
-        .background(Capsule().fill(Color.black.opacity(0.6)))
-        .overlay(Capsule().stroke(Color.white.opacity(0.5), lineWidth: 1))
         .allowsHitTesting(false)
     }
 
