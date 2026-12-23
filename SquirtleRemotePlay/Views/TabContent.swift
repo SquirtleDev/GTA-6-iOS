@@ -63,7 +63,8 @@ struct TabContent: View {
     private var rowCount: Int {
         switch tab {
         case .guest: return 8
-        case .video, .controller: return 6
+        case .video: return 7
+        case .controller: return 6
         case .audio: return 5
         case .controls: return 9
         case .host: return 15
@@ -107,11 +108,14 @@ struct TabContent: View {
 
     @ViewBuilder private var videoRows: some View {
         cycleRow("Quality", $store.s.quality, ["720p30", "720p60", "1080p60", "1080p30"], 0)
-        cycleRow("Upscale", $store.s.upscale, ["Off", "FSR-style", "Sharp", "Bilinear"], 1)
-        cycleRow("Frame Gen", $store.s.frameGen, ["Off", "Blend · 60", "Motion · 120"], 2)
-        toggleRow("HDR", $store.s.hdr, 3)
-        toggleRow("Stats Overlay", $store.s.statsOverlay, 4)
-        toggleRow("Input Delay Compensation", $store.s.inputDelayCompensation, 5)
+        cycleRow("Codec", Binding(get: { store.s.codecName },
+                                  set: { store.s.codec = $0 }),
+                 ["H.264", "H.265"], 1)
+        cycleRow("Upscale", $store.s.upscale, ["Off", "FSR-style", "Sharp", "Bilinear"], 2)
+        cycleRow("Frame Gen", $store.s.frameGen, ["Off", "Blend · 60", "Motion · 120"], 3)
+        toggleRow("HDR", $store.s.hdr, 4)
+        toggleRow("Stats Overlay", $store.s.statsOverlay, 5)
+        toggleRow("Input Delay Compensation", $store.s.inputDelayCompensation, 6)
     }
 
     @ViewBuilder private var controllerRows: some View {
@@ -395,21 +399,25 @@ struct TabContent: View {
                     ["The stream resolution and frame rate sent from the PS5.",
                      "1080p60 is the highest Remote Play quality. Lower it if the connection stutters."], true)
         case (.video, 1):
+            return ("CODEC",
+                    ["Host-only: the host device setting controls the stream codec guests receive.",
+                     "H.264 is the default. H.265 is smaller and cleaner if it works on your connection. HDR needs H.265."], true)
+        case (.video, 2):
             return ("UPSCALE",
                     ["Sharpens the stream on your screen. FSR-style is the balanced pick.",
                      "Higher upscale costs battery and can add delay."], true)
-        case (.video, 2):
+        case (.video, 3):
             return ("FRAME GEN",
                     ["Generates extra frames for a smoother picture, up to 120.",
                      "Motion uses movement between frames. Turn it off if it feels laggy."], true)
-        case (.video, 3):
+        case (.video, 4):
             return ("HDR", ["High dynamic range from the PS5 stream.",
                             "Needs an HDR game and display to show a difference."], true)
-        case (.video, 4):
+        case (.video, 5):
             return ("STATS OVERLAY",
                     ["Shows bitrate, frame rate and delay over the stream.",
                      "Hidden during play unless you turn this on."], true)
-        case (.video, 5):
+        case (.video, 6):
             return ("INPUT DELAY COMPENSATION",
                     ["Keeps buffers as small as possible so inputs feel instant.",
                      "On a weak connection this can cause stutter."], true)
