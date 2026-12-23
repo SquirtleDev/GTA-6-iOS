@@ -66,6 +66,30 @@ struct PopupView: View {
                                 nameText = String(v.prefix(24))
                             }
                     }
+                    if kind == .banList {
+                        if store.s.bannedGuestList.isEmpty {
+                            Text("Nobody banned. BAN a guest from their request or the Host tab.")
+                                .font(s.f(18)).foregroundStyle(Theme.lavender)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(width: s.w(560), alignment: .leading)
+                        }
+                        ForEach(store.s.bannedGuestList) { banned in
+                            HStack(spacing: s.w(18)) {
+                                Text(banned.name).font(s.f(20, .semibold))
+                                    .foregroundStyle(.white).noWrap()
+                                Text(banned.bannedAt.formatted(date: .abbreviated, time: .omitted))
+                                    .font(s.f(16)).foregroundStyle(Theme.muted).noWrap()
+                                Button {
+                                    MenuSounds.shared.play(.popupYes)
+                                    store.unbanGuest(id: banned.id)
+                                } label: {
+                                    Text("UNBAN").font(s.hf(17)).foregroundStyle(.black).noWrap()
+                                        .padding(.horizontal, s.w(16)).frame(height: s.h(34))
+                                        .background(Rectangle().fill(Theme.pink))
+                                }.buttonStyle(.plain)
+                            }.padding(.bottom, s.h(12))
+                        }
+                    }
                     if kind == .pairing {
                         // PS5 registration also needs the PSN account ID
                         // (8 bytes). Without it pairing silently failed.
@@ -178,7 +202,7 @@ struct PopupView: View {
     private var topSpace: CGFloat {
         switch kind {
         case .pairing: return 30
-        case .joinCode, .displayName: return 92
+        case .joinCode, .displayName, .banList, .qrScan: return 92
         case .guestRequest, .sessionEnded, .timesUp: return 238
         }
     }
@@ -187,6 +211,8 @@ struct PopupView: View {
         case .pairing: return "PAIR WITH PS5"
         case .joinCode: return "ENTER JOIN CODE"
         case .displayName: return "DISPLAY NAME"
+        case .banList: return "BAN LIST"
+        case .qrScan: return "SCAN QR CODE"
         case .guestRequest: return "GUEST REQUEST"
         case .sessionEnded: return "SESSION ENDED"
         case .timesUp: return "TIME'S UP"
@@ -203,6 +229,10 @@ struct PopupView: View {
         case .displayName:
             return ["The name the host sees in your join request and the queue.",
                     "Leave blank to use this iPhone's name."]
+        case .banList:
+            return ["Banned guests are denied before the approval popup ever shows. Unban to let them request again."]
+        case .qrScan:
+            return ["Point the camera at the host's QR code."]
         case .guestRequest:
             return ["GuestPlayer wants to control your PS5.\nApprove to let them play. You can kick them anytime."]
         case .sessionEnded:
@@ -230,6 +260,8 @@ struct PopupView: View {
         case .displayName:
             FooterPrompt(label: "SAVE", symbol: "✕", s: s) { confirm() }
             FooterPrompt(label: "CANCEL", symbol: "○", s: s) { cancel() }
+        case .banList, .qrScan:
+            FooterPrompt(label: "BACK", symbol: "○", s: s) { cancel() }
         }
     }
 
