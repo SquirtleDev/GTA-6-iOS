@@ -9,11 +9,11 @@ struct TabContent: View {
     @EnvironmentObject var store: SettingsStore
     let tab: Tab
     let s: S
+    @Binding var selected: Int
     @Binding var popup: Popup?
     @Binding var showTouchEditor: Bool
     @Binding var showScheme: Bool
     @Binding var showWatch: Bool
-    @State private var selected = 0
 
     private var seed: Bool { PreviewSeed.enabled }
     private var rowH: CGFloat { tab == .host ? 32 : 36 }
@@ -482,8 +482,9 @@ struct Row<V: View>: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
+            // One tap selects AND activates (double-tap felt dead on device).
             if selected != index { selected = index; MenuSounds.shared.play(.moveDown) }
-            else { action() }
+            action()
         }
     }
 }
