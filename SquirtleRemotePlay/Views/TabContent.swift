@@ -14,6 +14,7 @@ struct TabContent: View {
     @Binding var showTouchEditor: Bool
     @Binding var showScheme: Bool
     @Binding var showWatch: Bool
+    @Binding var showStream: Bool
 
     private var seed: Bool { PreviewSeed.enabled }
     private var rowH: CGFloat { tab == .host ? 32 : 36 }
@@ -149,9 +150,9 @@ struct TabContent: View {
     }
 
     @ViewBuilder private var hostRows: some View {
-        Row(label: "Pair with PS5", index: 0, selected: $selected, s: s, height: rowH) {
-            CycleText(text: store.s.paired ? "Paired" : "Not Paired", s: s, dark: selected == 0)
-        } action: { popup = .pairing }
+        Row(label: store.s.paired ? "Connect to PS5" : "Pair with PS5", index: 0, selected: $selected, s: s, height: rowH) {
+            CycleText(text: store.s.paired ? "Stream" : "Not Paired", s: s, dark: selected == 0)
+        } action: { if store.s.paired { showStream = true } else { popup = .pairing } }
         Row(label: "Join Code", index: 1, selected: $selected, s: s, height: rowH) {
             CycleText(text: store.s.joinCode.isEmpty ? "Generate" : store.s.joinCode,
                       s: s, dark: selected == 1)
