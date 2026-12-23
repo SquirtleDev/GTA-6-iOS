@@ -52,7 +52,7 @@ struct ContentView: View {
 
     var body: some View {
         GeometryReader { g in
-            let s = S(g.size)
+            let s = S(g)
             ZStack {
                 Backdrop()
                 VStack(alignment: .leading, spacing: 0) {
@@ -64,7 +64,7 @@ struct ContentView: View {
                                showWatch: $showWatch)
                     Spacer(minLength: 0)
                 }
-                .padding(.leading, s.w(21))
+                .padding(.leading, s.w(21) + s.safeLeading)
                 footer(s)
             }
         }
@@ -121,7 +121,7 @@ struct ContentView: View {
                 Spacer()
                 HStack(spacing: s.w(28)) { footerPrompts(s) }
             }
-            .padding(.leading, s.w(21)).padding(.trailing, s.w(21))
+            .padding(.leading, s.w(21) + s.safeLeading).padding(.trailing, s.w(21) + s.safeLeading)
             .padding(.bottom, s.h(14))
         }
     }
