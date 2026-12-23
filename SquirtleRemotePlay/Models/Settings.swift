@@ -30,16 +30,21 @@ struct AppSettings: Codable, Equatable {
     var autoDisableSlow: Bool? = nil
     var autoDisableSlowOn: Bool { autoDisableSlow ?? true }
     /// Host-only stream codec. Optional so settings saved before this
-    /// row existed still decode (missing key -> default H.264).
-    var codec: String? = "H.264"
-    var codecName: String { codec ?? "H.264" }
+    /// row existed still decode (missing key -> default H.265,
+    /// user-set 2026-12-23: smaller/cleaner, HDR-capable).
+    var codec: String? = "H.265"
+    var codecName: String { codec ?? "H.265" }
+    /// One-time migration marker: saves from before H.265 became
+    /// the default carry codec="H.264" (the old default); flip
+    /// those to H.265 once, then respect whatever the user picks.
+    var codecH265Default: Bool? = nil
     /// Video aspect: "16:9" (default, black bars) / "Fill" (crop) / "Stretch".
     var aspect: String? = "16:9"
     var aspectName: String { aspect ?? "16:9" }
     /// HDR: real — requests the PS5 H.265 HDR stream (codec 2)
     /// regardless of the Codec row, BT.2020/PQ tagged + tonemapped
-    /// in the enhancer. Default OFF (H.265 crashed on device
-    /// before; opt in). Migration flips the old fake-default On.
+    /// in the enhancer. Default OFF (opt in; HDR
+    /// tonemapping is separate from the H.265 codec default). Migration flips the old fake-default On.
     var hdr = false; var hdrRealDefault: Bool? = nil
     var statsOverlay = false; var inputDelayCompensation = true
     /// Guest display name shown in host request/queue. Empty =
@@ -138,6 +143,10 @@ enum PreviewSeed {
                 // old default must not silently switch codecs.
                 v.hdr = false
                 v.hdrRealDefault = true
+            }
+            if v.codecH265Default == nil {
+                if v.codec == nil || v.codec == "H.264" { v.codec = "H.265" }
+                v.codecH265Default = true
             }
             if v.upscaleMetalFXDefault == nil {
                 if v.upscale == "Sharp" { v.upscale = "MetalFX" }
