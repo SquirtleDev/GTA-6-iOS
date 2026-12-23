@@ -113,6 +113,17 @@ struct ContentView: View {
         .onChange(of: relay.guestState) { _, state in
             if state == .active { showGuestControl = true }
         }
+        .onChange(of: relay.queue.active?.id) { old, new in
+            // Guest approved/promoted on THIS phone (host): start the
+            // PS5 stream automatically if paired and not already in
+            // it — guest input reaches the console only through a
+            // live session. Only on a new active guest, so manually
+            // disconnecting afterwards doesn't bounce straight back.
+            if new != nil, new != old, !showStream, !showGuestControl,
+               PairedHostStore.loadAny() != nil {
+                showStream = true
+            }
+        }
         .fullScreenCover(isPresented: $showGuestControl) {
             GuestControlView().environmentObject(store)
         }
