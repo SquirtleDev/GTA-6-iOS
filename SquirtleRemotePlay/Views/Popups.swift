@@ -86,6 +86,7 @@ struct PopupView: View {
                 }
                 .padding(.leading, s.w(295))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .offset(y: -min(kbHeight * 0.30, 120))
                 // Prompts overlay: code popups sit above the number pad
                 // (keyboard shrinks the layout, so anchor from the top).
                 VStack {
@@ -101,12 +102,12 @@ struct PopupView: View {
                 }
                 .padding(.trailing, s.w(24))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .offset(y: -min(kbHeight * 0.30, 120))
             }
         }
         .ignoresSafeArea()
         // Keyboard avoidance: whole screen shifts UP so code + fields +
         // prompts stay visible above the keyboard. No text overlay.
-        .offset(y: -kbHeight * 0.52)
         .animation(.easeOut(duration: 0.25), value: kbHeight)
         .onReceive(NotificationCenter.default.publisher(
             for: UIResponder.keyboardWillShowNotification)) { n in
