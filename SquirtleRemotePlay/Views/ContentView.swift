@@ -56,7 +56,7 @@ struct ContentView: View {
             ZStack {
                 Backdrop()
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("SETTINGS").font(s.f(27, .bold)).foregroundStyle(.white).noWrap()
+                    Text("SETTINGS").font(s.hf(27)).foregroundStyle(.white).noWrap()
                         .padding(.top, s.h(14))
                     tabBar(s).padding(.top, s.h(7))
                     TabContent(tab: tab, s: s, popup: $popup,
@@ -90,7 +90,7 @@ struct ContentView: View {
             ShoulderChip(label: "L1", s: s).onTapGesture { stepTab(-1) }
             ForEach(Tab.allCases, id: \.self) { t in
                 Text(t.rawValue)
-                    .font(s.f(15, .bold))
+                    .font(s.hf(15))
                     .foregroundStyle(t == tab ? Theme.darkText : .white)
                     .noWrap()
                     .padding(.horizontal, s.w(11))
@@ -204,7 +204,7 @@ struct WatchFullscreenView: View {
                         Button { MenuSounds.shared.play(.backCancel); dismiss() } label: {
                             HStack(spacing: s.w(10)) {
                                 PromptDisc(symbol: "○", s: s)
-                                Text("BACK").font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+                                Text("BACK").font(s.hf(20)).foregroundStyle(.white).noWrap()
                             }
                             .padding(.horizontal, s.w(16)).frame(height: s.h(36))
                             .background(Capsule().fill(Color.black.opacity(0.55)))
@@ -212,18 +212,18 @@ struct WatchFullscreenView: View {
                         }.buttonStyle(.plain)
                         Spacer()
                         VStack(alignment: .trailing, spacing: s.h(2)) {
-                            Text("WATCHING").font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+                            Text("WATCHING").font(s.hf(20)).foregroundStyle(.white).noWrap()
                             HStack(spacing: s.w(6)) {
                                 Circle().fill(Theme.pink).frame(width: s.h(10), height: s.h(10))
-                                Text("LIVE  ·  VIEW ONLY").font(s.f(17)).foregroundStyle(Theme.pink).noWrap()
+                                Text("LIVE  ·  VIEW ONLY").font(s.hf(17)).foregroundStyle(Theme.pink).noWrap()
                             }
                         }
                     }
                     Spacer()
                     HStack(alignment: .bottom) {
                         VStack(alignment: .leading, spacing: s.h(2)) {
-                            Text("QUEUE POSITION").font(s.f(16)).foregroundStyle(Theme.lavender).noWrap()
-                            Text("2 OF 3").font(s.f(28, .bold)).foregroundStyle(.white).noWrap()
+                            Text("QUEUE POSITION").font(s.hf(16, .medium)).foregroundStyle(Theme.lavender).noWrap()
+                            Text("2 OF 3").font(s.hf(28)).foregroundStyle(.white).noWrap()
                         }
                         Spacer()
                         Text("No controls until it's your turn")
