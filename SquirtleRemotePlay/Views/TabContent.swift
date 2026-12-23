@@ -66,7 +66,7 @@ struct TabContent: View {
     private var rowCount: Int {
         switch tab {
         case .guest: return 8
-        case .video: return 11
+        case .video: return 14
         case .controller: return 7
         case .audio: return 5
         case .controls: return 9
@@ -138,6 +138,14 @@ struct TabContent: View {
                                  set: { store.s.fec = $0 }), 9)
         toggleRow("QoS Marking", Binding(get: { store.s.qosMarkingOn },
                                          set: { store.s.qosMarking = $0 }), 10)
+        cycleRow("Frame Gen Target", Binding(
+            get: { "\(store.s.frameGenTargetValue)" },
+            set: { store.s.frameGenTarget = Int($0) ?? 120 }),
+                 ["60", "90", "120"], 11)
+        toggleRow("Motion Vectors", Binding(get: { store.s.motionVectorsOn },
+                                            set: { store.s.motionVectors = $0 }), 12)
+        toggleRow("Auto-Disable If Slow", Binding(get: { store.s.autoDisableSlowOn },
+                                                  set: { store.s.autoDisableSlow = $0 }), 13)
     }
 
     @ViewBuilder private var controllerRows: some View {
@@ -338,6 +346,13 @@ struct TabContent: View {
                                     { store.s.fec = $0 }, intent)
         case (.video, 10): navToggle({ store.s.qosMarkingOn },
                                      { store.s.qosMarking = $0 }, intent)
+        case (.video, 11): navCycle({ "\(store.s.frameGenTargetValue)" },
+                                    { store.s.frameGenTarget = Int($0) ?? 120 },
+                                    ["60", "90", "120"], dir)
+        case (.video, 12): navToggle({ store.s.motionVectorsOn },
+                                     { store.s.motionVectors = $0 }, intent)
+        case (.video, 13): navToggle({ store.s.autoDisableSlowOn },
+                                     { store.s.autoDisableSlow = $0 }, intent)
         // Controller
         case (.controller, 0): navSlider({ store.s.vibrationStrength },
                                          { store.s.vibrationStrength = $0 }, intent)
@@ -588,12 +603,12 @@ struct TabContent: View {
                      "H.264 is the default. H.265 is smaller and cleaner if it works on your connection. HDR needs H.265."], true)
         case (.video, 2):
             return ("UPSCALE",
-                    ["Sharpens the stream on your screen. FSR-style is the balanced pick.",
-                     "Higher upscale costs battery and can add delay."], true)
+                    ["Real GPU upscale: Sharp = adaptive sharpening, FSR-style = MetalFX spatial scaler + sharpen, Bilinear = plain smoothing.",
+                     "Costs battery. Auto-Disable If Slow falls back if the phone can't keep up."], true)
         case (.video, 3):
             return ("FRAME GEN",
-                    ["Generates extra frames for a smoother picture, up to 120.",
-                     "Motion uses movement between frames. Turn it off if it feels laggy."], true)
+                    ["Real interpolation between decoded frames toward the target rate. Helps most on 30fps streams; adds about half a frame of delay.",
+                     "Your panel caps it (iPhone 14 = 60Hz). Motion Vectors on = movement-warped frames instead of crossfade."], true)
         case (.video, 4):
             return ("HDR", ["High dynamic range from the PS5 stream.",
                             "Needs an HDR game and display to show a difference."], true)
@@ -617,6 +632,18 @@ struct TabContent: View {
             return ("QOS MARKING",
                     ["Marks guest video and input packets DSCP EF so routers prioritize them.",
                      "On by default. Some networks ignore or remark it — harmless either way."], true)
+        case (.video, 11):
+            return ("FRAME GEN TARGET",
+                    ["Frame rate frame gen aims for: 60, 90 or 120. Default 120.",
+                     "Capped by your screen — 60Hz panels top out at 60."], true)
+        case (.video, 12):
+            return ("MOTION VECTORS",
+                    ["GPU block-matching tracks movement between frames and warps generated frames along it. Off by default.",
+                     "Sharper motion, more battery. Only affects Frame Gen."], true)
+        case (.video, 13):
+            return ("AUTO-DISABLE IF SLOW",
+                    ["If upscale/frame gen can't keep up, enhancement turns itself off and the plain stream takes over. On by default.",
+                     "Change any Video setting to try again."], true)
         case (.video, 7):
             return ("ASPECT",
                     ["16:9 is the real PS5 picture with black bars on wider screens.",
