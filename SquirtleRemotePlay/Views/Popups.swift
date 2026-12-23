@@ -25,7 +25,7 @@ struct PopupView: View {
                 Backdrop(resource: "popup-backdrop")
                 VStack(alignment: .leading, spacing: 0) {
                     Spacer().frame(height: s.h(topSpace))
-                    Text(title).font(s.f(40, .bold)).foregroundStyle(.white).noWrap()
+                    Text(title).font(s.hf(40)).foregroundStyle(.white).noWrap()
                     Rectangle().fill(Theme.pink.opacity(0.8))
                         .frame(width: s.w(420), height: max(1, s.h(1.5)))
                         .padding(.top, s.h(6)).padding(.bottom, s.h(20))
@@ -126,7 +126,7 @@ struct PopupView: View {
                     VStack(spacing: s.h(4)) {
                         ZStack {
                             Text(i < code.count ? String(Array(code)[i]) : " ")
-                                .font(s.f(34, .bold)).foregroundStyle(.white)
+                                .font(s.hf(34)).foregroundStyle(.white)
                             if i == code.count {
                                 Rectangle().fill(Theme.pink)
                                     .frame(width: max(1.5, s.w(2.5)), height: s.h(38))
@@ -151,10 +151,10 @@ struct PopupView: View {
         HStack(spacing: s.w(22)) {
             ZStack {
                 Circle().stroke(Theme.pink, lineWidth: max(1.5, s.h(2.5)))
-                Text("G").font(s.f(30, .bold)).foregroundStyle(.white)
+                Text("G").font(s.hf(30)).foregroundStyle(.white)
             }.frame(width: s.h(64), height: s.h(64))
             VStack(alignment: .leading, spacing: s.h(4)) {
-                Text("GuestPlayer").font(s.f(26, .bold)).foregroundStyle(.white).noWrap()
+                Text("GuestPlayer").font(s.f(24, .semibold)).foregroundStyle(.white).noWrap()
                 Text("DualSense connected · 84 ms").font(s.f(19, .regular))
                     .foregroundStyle(Theme.lavender).noWrap()
             }
