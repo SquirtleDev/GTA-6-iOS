@@ -104,6 +104,11 @@ final class FrameEnhancer: NSObject {
     private var renderedFrames = 0
     private var firstSubmitAt = 0.0
     var aspect = "16:9"
+    /// Latest decoded frame (screenshot source).
+    var latestBuffer: CVPixelBuffer? {
+        lock.lock(); defer { lock.unlock() }
+        return frames.last?.buffer
+    }
 
     override init() {
         super.init()
