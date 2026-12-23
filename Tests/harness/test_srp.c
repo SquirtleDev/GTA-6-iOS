@@ -219,6 +219,26 @@ static void test_session(void)
 	fake_emit_rumble(200, 90);
 	CHECK(rumble_left == 200 && rumble_right == 90, "rumble forwarded");
 
+	/* DualSense haptics = raw S16LE stereo PCM, NOT opus and no
+	 * header_cb ever fires. Left full-scale, right silent. */
+	{
+		uint8_t pcm[30 * 4];
+		for(int i = 0; i < 30; i++) {
+			int16_t l = (i % 2) ? -32767 : 32767;
+			pcm[i*4+0] = (uint8_t)(l & 0xff);
+			pcm[i*4+1] = (uint8_t)((l >> 8) & 0xff);
+			pcm[i*4+2] = 0; pcm[i*4+3] = 0;
+		}
+		rumble_left = rumble_right = -1;
+		fake_emit_haptics_frame(pcm, sizeof(pcm));
+		CHECK(rumble_left > 200 && rumble_right == 0,
+		      "haptics raw PCM -> rumble L/R");
+		memset(pcm, 0, sizeof(pcm));
+		fake_emit_haptics_frame(pcm, sizeof(pcm));
+		CHECK(rumble_left == 0 && rumble_right == 0,
+		      "haptics silence -> rumble zero");
+	}
+
 	uint8_t au[] = { 0,0,0,1, 0x26,0x01, 0xaf };
 	video_accept = true;
 	CHECK(fake_emit_video(au, sizeof(au), 0) && video_calls == 1 &&
