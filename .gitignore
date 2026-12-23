@@ -1,0 +1,9 @@
+*.xcodeproj/
+DerivedData/
+build/
+*.ipa
+.DS_Store
+xcuserdata/
+# Decoded from AssetsEncoded/*.b64 by scripts/decode-assets.py in CI
+SquirtleRemotePlay/Resources/backdrop.jpg
+SquirtleRemotePlay/Resources/Sounds/*.wav
