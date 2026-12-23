@@ -608,7 +608,7 @@ struct TabContent: View {
         case (.video, 3):
             return ("FRAME GEN",
                     ["Real interpolation between decoded frames toward the target rate. Helps most on 30fps streams; adds about half a frame of delay.",
-                     "Your panel caps it (iPhone 14 = 60Hz). Optical Flow = always movement-warped; Motion + Motion Vectors toggle does the same."], true)
+                     "Your panel caps it (iPhone 14 = 60Hz). Optical Flow · 120 = default, always movement-warped; Motion + Motion Vectors toggle does the same."], true)
         case (.video, 4):
             return ("HDR", ["High dynamic range from the PS5 stream.",
                             "Needs an HDR game and display to show a difference."], true)
