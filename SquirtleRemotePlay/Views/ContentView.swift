@@ -23,6 +23,7 @@ struct ContentView: View {
     @State private var showTouchEditor: Bool
     @State private var showScheme: Bool
     @State private var showWatch: Bool
+    @State private var showStream = false
     @State private var selectedRow = 0
     @State private var toast: GTAToast?
 
@@ -67,7 +68,7 @@ struct ContentView: View {
                     tabBar(s).padding(.top, s.h(7))
                     TabContent(tab: tab, s: s, selected: $selectedRow, popup: $popup,
                                showTouchEditor: $showTouchEditor, showScheme: $showScheme,
-                               showWatch: $showWatch)
+                               showWatch: $showWatch, showStream: $showStream)
                     Spacer(minLength: 0)
                 }
                 .padding(.leading, s.w(21) + s.safeLeading)
@@ -75,7 +76,7 @@ struct ContentView: View {
                 ToastOverlay(toast: $toast, s: s)
             }
         }
-        .task { _ = await sharedChiakiBridge.discover() }
+        .task { if PairedHostStore.loadAny() != nil { store.s.paired = true }; _ = await sharedChiakiBridge.discover() }
         .fullScreenCover(item: $popup) { p in
             PopupView(kind: p).environmentObject(store)
         }
@@ -87,6 +88,9 @@ struct ContentView: View {
         }
         .fullScreenCover(isPresented: $showWatch) {
             WatchFullscreenView()
+        }
+        .fullScreenCover(isPresented: $showStream) {
+            StreamView().environmentObject(store)
         }
         .onChange(of: store.s.menuSoundVolume) { _, v in MenuSounds.shared.volume = Float(v / 10) }
         .onChange(of: store.s.menuHaptics) { _, v in MenuSounds.shared.hapticsScale = CGFloat(v / 10) }
