@@ -29,8 +29,12 @@ final class StreamAudioPlayer {
     func start() -> Bool {
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playback, mode: .default,
-                                    options: [.mixWithOthers])
+            // Voice chat owns .playAndRecord while active; game
+            // audio must not stomp it back to .playback (mic dies).
+            if !VoiceChat.shared.active {
+                try session.setCategory(.playback, mode: .default,
+                                        options: [.mixWithOthers])
+            }
             try session.setActive(true)
         } catch { return false }
         if !attached {
