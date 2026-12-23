@@ -16,6 +16,7 @@
 # NOT yet run on a Mac: first execution is the CI chiaki workflow.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+ROOT="$PWD"
 
 PLATFORM="${IOS_PLATFORM:-OS64}"
 DEPS="Native/deps/$PLATFORM"
@@ -37,15 +38,15 @@ if [ ! -f "$DEPS/lib/libopus.a" ]; then
   echo "$OPUS_SHA256  opus-$OPUS_VERSION.tar.gz" | shasum -a 256 -c -
   tar xzf "opus-$OPUS_VERSION.tar.gz"
   cmake -S "opus-$OPUS_VERSION" -B "opus-build-$PLATFORM" \
-    -DCMAKE_TOOLCHAIN_FILE="$OLDPWD/Native/cmake/ios.toolchain.cmake" \
+    -DCMAKE_TOOLCHAIN_FILE="$ROOT/Native/cmake/ios.toolchain.cmake" \
     -DIOS_PLATFORM="$PLATFORM" \
     -DCMAKE_BUILD_TYPE=Release \
     -DOPUS_BUILD_SHARED_LIBRARY=OFF \
     -DOPUS_BUILD_PROGRAMS=OFF -DOPUS_BUILD_TESTING=OFF \
-    -DCMAKE_INSTALL_PREFIX="$OLDPWD/$DEPS"
+    -DCMAKE_INSTALL_PREFIX="$ROOT/$DEPS"
   cmake --build "opus-build-$PLATFORM" -j"$(sysctl -n hw.ncpu)"
   cmake --install "opus-build-$PLATFORM"
-  cd "$OLDPWD"
+  cd "$ROOT"
 fi
 
 # ---- OpenSSL libcrypto (static) ------------------------------------------
@@ -63,15 +64,15 @@ if [ ! -f "$DEPS/lib/libcrypto.a" ]; then
     *) echo "unknown IOS_PLATFORM $PLATFORM" >&2; exit 1 ;;
   esac
   ./Configure "$TARGET" no-shared no-tests no-apps \
-    --prefix="$OLDPWD/$DEPS" --openssldir="$OLDPWD/$DEPS/ssl"
+    --prefix="$ROOT/$DEPS" --openssldir="$ROOT/$DEPS/ssl"
   make -j"$(sysctl -n hw.ncpu)" build_libs
   make install_dev
-  cd "$OLDPWD"
+  cd "$ROOT"
 fi
 
 # ---- chiaki seam + lib ----------------------------------------------------
 cmake -S Native -B "$BUILD" \
-  -DCMAKE_TOOLCHAIN_FILE="$PWD/Native/cmake/ios.toolchain.cmake" \
+  -DCMAKE_TOOLCHAIN_FILE="$ROOT/Native/cmake/ios.toolchain.cmake" \
   -DIOS_PLATFORM="$PLATFORM" \
   -DCMAKE_BUILD_TYPE=Release
 cmake --build "$BUILD" -j"$(sysctl -n hw.ncpu)"
