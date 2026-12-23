@@ -183,7 +183,10 @@ struct TabContent: View {
             .onTapGesture { tap(8); store.resetLayout() }
     }
     // MARK: Host — host stays here, GTA 6 on the PS5 TV
+    // 15 rows exceed ViewBuilder's 10-child limit, so split into two
+    // Groups (transparent in the VStack — UI identical).
     @ViewBuilder private var hostRows: some View {
+        Group {
         Row(label: "Pair with PS5", selected: sel(0)) {
             ValueText(text: store.s.paired ? "Paired" : "Pair", selected: sel(0))
         }.onTapGesture { tap(0); popup = .pairing }
@@ -208,6 +211,8 @@ struct TabContent: View {
         }.onTapGesture { tap(5) }
         toggleRow(6, "Host Override", $store.s.hostOverride)
         toggleRow(7, "Auto Next Guest", $store.s.autoNextGuest)
+        }
+        Group {
         Row(label: "Max Guests Queue") { ValueText(text: "3") }.onTapGesture { tap(8) } // fixed
         toggleRow(9, "Block PlayStation Button", $store.s.blockPSButton)
         toggleRow(10, "Block Options Button", $store.s.blockOptionsButton)
@@ -215,6 +220,7 @@ struct TabContent: View {
         toggleRow(12, "Background Hosting", $store.s.backgroundHosting)
         toggleRow(13, "Low Latency Mode", $store.s.lowLatencyMode) // Host only
         Row(label: "WiFi") { WiFiIndicator() }.onTapGesture { tap(14) }
+        }
     }
 
     private var desc: some View {
