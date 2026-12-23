@@ -37,6 +37,9 @@ final class MediaRelay: ObservableObject {
 
     /// Set by the app: guest asked for a keyframe -> bridge.requestIDR().
     var onIDRRequest: (() -> Void)?
+    /// Host decoder's cached SPS/PPS, prepended to forwarded
+    /// keyframes that lack them (guest joined mid-stream).
+    var parameterSetProvider: ((Int) -> Data?)?
     private var lastIDRRequest = Date.distantPast
 
     private var hostSession: MediaSession?
@@ -59,6 +62,7 @@ final class MediaRelay: ObservableObject {
         hostKey = key
         hostVideoState = "Video connecting to guest…"
         let session = MediaSession(role: .host, code: code, peerID: guestID)
+        session.parameterSetProvider = parameterSetProvider
         session.fecEnabled = RelayService.shared.settingsProvider?().fecOn ?? true
         session.qosMarking = RelayService.shared.settingsProvider?().qosMarkingOn ?? true
         session.onState = { [weak self] text, _ in
@@ -112,11 +116,15 @@ final class MediaRelay: ObservableObject {
         guestVideoLive = false
         guestVideoState = "Video connecting (STUN/TURN)…"
         guestDecoder.reset()
+        guestDecoder.onLog = { [weak self] text in
+            Task { @MainActor in self?.guestVideoState = "Video: \(text)" }
+        }
         guestAudio.volume = guestVolume
         let session = MediaSession(role: .guest, code: code, peerID: nil)
         session.jitterBuffer = RelayService.shared.settingsProvider?().jitterBufferOn ?? true
         session.qosMarking = RelayService.shared.settingsProvider?().qosMarkingOn ?? true
         session.guestDecoder = guestDecoder
+        session.parameterSetProvider = parameterSetProvider
         session.guestAudio = guestAudio
         session.onState = { [weak self] text, live in
             Task { @MainActor in
@@ -167,6 +175,7 @@ final class MediaSession {
     var onIDRRequest: (() -> Void)?
     var guestDecoder: VideoSampleDecoder?
     var guestAudio: StreamAudioPlayer?
+    var parameterSetProvider: ((Int) -> Data?)?
     var fecEnabled = true
     var qosMarking = true
     var jitterBuffer = true { didSet { reassembler.jitterBuffer = jitterBuffer } }
@@ -546,6 +555,14 @@ final class MediaSession {
             let keyframe = MediaPacket.isKeyframe(annexB: au, codec: codec)
             if self.dropUntilKeyframe, !keyframe { return }
             if keyframe { self.dropUntilKeyframe = false }
+            var au = au
+            if keyframe,
+               !VideoSampleDecoder.hasParameterSets(annexB: au, codec: codec),
+               let params = self.parameterSetProvider?(codec) {
+                // Guest joined after SPS/PPS went out; without
+                // them its decoder stays black forever.
+                au = params + au
+            }
             self.frameID &+= 1
             let pts = UInt32(truncatingIfNeeded:
                 Int(Date().timeIntervalSince1970 * 1000))
@@ -768,13 +785,18 @@ final class MediaSession {
     private func deliver(_ frames: [AUReassembler.Frame]) {
         for frame in frames {
             framesWindow += 1
-            if guestDecoder?.enqueue(annexB: frame.au, codec: frame.codec) == false,
-               Date().timeIntervalSince(lastIDRFromGuest) > 1 {
-                lastIDRFromGuest = Date()
-                sendIDRRequest()
+            if guestDecoder?.enqueue(annexB: frame.au, codec: frame.codec) == false {
+                // Decoder can't use this (missing params/format):
+                // drop P-frames, keep requesting IDR until a
+                // keyframe actually displays.
+                reassembler.invalidate()
+                if Date().timeIntervalSince(lastIDRFromGuest) > 1 {
+                    lastIDRFromGuest = Date()
+                    sendIDRRequest()
+                }
             }
         }
-        if !frames.isEmpty {
+        if !frames.isEmpty, guestDecoder?.hasFirstFrame == true {
             publishState(stateText(), live: true)
         }
     }
@@ -857,8 +879,8 @@ final class MediaSession {
                                   : "Video connecting to guest…"
         }
         if role == .guest {
-            if reassembler.framesReleased == 0 {
-                return "Video connected \(path.label) — waiting for host stream…"
+            if guestDecoder?.hasFirstFrame != true {
+                return "Video connected \(path.label) — waiting for first frame…"
             }
             return String(format: "Video LIVE %@ · %d fps · %.1f Mbps",
                           path.label, fps, bitrateMbps)
