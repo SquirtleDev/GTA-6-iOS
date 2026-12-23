@@ -155,6 +155,9 @@ final class StubChiakiBridge: ChiakiBridge {
 }
 
 /// The bridge the app should use: native when linked, stub otherwise.
+/// Retained for the app's lifetime so the native session survives popups.
+let sharedChiakiBridge: ChiakiBridge = makeChiakiBridge()
+
 func makeChiakiBridge() -> ChiakiBridge {
     #if CHIAKI_NATIVE_LINKED
     return NativeChiakiBridge()
