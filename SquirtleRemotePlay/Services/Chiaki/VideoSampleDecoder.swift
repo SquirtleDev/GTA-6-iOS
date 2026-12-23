@@ -22,19 +22,36 @@ final class VideoSampleDecoder {
     private var formatDescription: CMVideoFormatDescription?
     private var parameterSets: [Int: Data] = [:]  // nalType -> bytes
     private var codec: Int = -1                   // 0 H.264, 1/2 H.265
+    private var loggedFirstFrame = false
+    /// Diagnostics -> stream log (first frame / format / layer errors).
+    var onLog: ((String) -> Void)?
 
     init() {
         displayLayer.videoGravity = .resizeAspect
+        displayLayer.backgroundColor = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
         // Render as soon as possible; Remote Play has no B-frame reorder
         // to wait for and latency matters more than smoothness here.
         displayLayer.preventsDisplaySleepDuringVideoPlayback = true
+        // CRITICAL: sample PTS below is host-clock time. Without a
+        // controlTimebase on that same clock the layer schedules every
+        // frame far in its future and the screen stays black forever
+        // (audio/control unaffected) — the device bug this fixes.
+        var timebase: CMTimebase?
+        if CMTimebaseCreateWithMasterClock(
+            allocator: kCFAllocatorDefault,
+            masterClock: CMClockGetHostTimeClock(),
+            timebaseOut: &timebase) == noErr, let timebase {
+            CMTimebaseSetRate(timebase, rate: 1.0)
+            displayLayer.controlTimebase = timebase
+        }
     }
 
     func reset() {
         formatDescription = nil
         parameterSets = [:]
         codec = -1
-        displayLayer.flush()
+        loggedFirstFrame = false
+        displayLayer.flushAndRemoveImage()
     }
 
     /// Queue one access unit. False = not queued (chiaki requests IDR).
@@ -53,14 +70,23 @@ final class VideoSampleDecoder {
                     parameterSets[type] = nal
                     sawParameterSet = true
                 }
-            } else if type != 6 && type != 9 && type != 35 && type != 36 {
-                // Skip SEI/AUD; keep slices (and anything else decodable).
+            } else if isHEVC ? (0...21).contains(type) : (1...5).contains(type) {
+                // Slices only. SEI/AUD/end/filler NALs in the AVCC
+                // payload corrupt the sample for VideoToolbox.
                 slices.append(nal)
             }
         }
         if sawParameterSet || formatDescription == nil {
-            formatDescription = makeFormatDescription(isHEVC: isHEVC)
-            if formatDescription != nil { displayLayer.flush() }
+            let newFormat = makeFormatDescription(isHEVC: isHEVC)
+            if let newFormat {
+                if formatDescription == nil ||
+                    !CMFormatDescriptionEqual(formatDescription!, otherFormatDescription: newFormat) {
+                    formatDescription = newFormat
+                    displayLayer.flushAndRemoveImage()
+                    let dims = CMVideoFormatDescriptionGetDimensions(newFormat)
+                    onLog?("video format \(dims.width)x\(dims.height) \(isHEVC ? "H.265" : "H.264")")
+                }
+            }
         }
         guard let format = formatDescription, !slices.isEmpty else {
             return false  // no parameter sets yet: ask for IDR
@@ -90,15 +116,16 @@ final class VideoSampleDecoder {
         guard copyStatus == kCMBlockBufferNoErr else { return false }
 
         var timing = CMSampleTimingInfo(
-            duration: .invalid,
+            duration: CMTime(value: 1, timescale: 60),
             presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
             decodeTimeStamp: .invalid)
+        var sampleSize = payload.count
         var sampleBuffer: CMSampleBuffer?
         let sampleStatus = CMSampleBufferCreateReady(
             allocator: kCFAllocatorDefault, dataBuffer: block,
             formatDescription: format, sampleCount: 1,
             sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-            sampleSizeEntryCount: 0, sampleSizeArray: nil,
+            sampleSizeEntryCount: 1, sampleSizeArray: &sampleSize,
             sampleBufferOut: &sampleBuffer)
         guard sampleStatus == noErr, let sample = sampleBuffer else { return false }
 
@@ -111,43 +138,60 @@ final class VideoSampleDecoder {
                                  Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         }
 
-        if displayLayer.status == .failed { displayLayer.flush() }
+        if displayLayer.status == .failed {
+            onLog?("video layer failed: \(String(describing: displayLayer.error)) — flushing, IDR")
+            displayLayer.flushAndRemoveImage()
+            return false
+        }
         displayLayer.enqueue(sample)
-        return displayLayer.status != .failed
+        if displayLayer.status == .failed {
+            onLog?("video layer failed on enqueue: \(String(describing: displayLayer.error))")
+            displayLayer.flushAndRemoveImage()
+            return false
+        }
+        if !loggedFirstFrame {
+            loggedFirstFrame = true
+            onLog?("first video frame queued (\(payload.count) bytes)")
+        }
+        return true
     }
 
     private func makeFormatDescription(isHEVC: Bool) -> CMVideoFormatDescription? {
         let types = isHEVC ? [32, 33, 34] : [7, 8]
         let sets = types.compactMap { parameterSets[$0] }
         guard sets.count == types.count else { return nil }
-        var pointers: [UnsafePointer<UInt8>] = []
-        var sizes: [Int] = []
-        // Parameter set Data lives in self.parameterSets; pointers are
-        // only needed for the duration of the create call, which copies.
-        for set in sets {
-            set.withUnsafeBytes { raw in
-                if let base = raw.baseAddress {
-                    pointers.append(base.assumingMemoryBound(to: UInt8.self))
-                    sizes.append(set.count)
+        // Pointers must stay valid for the whole create call: nest the
+        // withUnsafeBytes scopes instead of collecting pointers out of
+        // them (the old code passed dangling pointers — UB that can
+        // yield a garbage format description and a black screen).
+        func withPointers(_ index: Int, _ pointers: [UnsafePointer<UInt8>],
+                          _ sizes: [Int]) -> CMVideoFormatDescription? {
+            if index == sets.count {
+                var format: CMVideoFormatDescription?
+                let status: OSStatus
+                if isHEVC {
+                    status = CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+                        allocator: kCFAllocatorDefault, parameterSetCount: sets.count,
+                        parameterSetPointers: pointers, parameterSetSizes: sizes,
+                        nalUnitHeaderLength: 4, extensions: nil,
+                        formatDescriptionOut: &format)
+                } else {
+                    status = CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                        allocator: kCFAllocatorDefault, parameterSetCount: sets.count,
+                        parameterSetPointers: pointers, parameterSetSizes: sizes,
+                        nalUnitHeaderLength: 4, formatDescriptionOut: &format)
                 }
+                if status != noErr { onLog?("format description failed (\(status))") }
+                return status == noErr ? format : nil
+            }
+            return sets[index].withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return nil }
+                return withPointers(index + 1,
+                                    pointers + [base.assumingMemoryBound(to: UInt8.self)],
+                                    sizes + [sets[index].count])
             }
         }
-        guard pointers.count == sets.count else { return nil }
-        var format: CMVideoFormatDescription?
-        let status: OSStatus
-        if isHEVC {
-            status = CMVideoFormatDescriptionCreateFromHEVCParameterSets(
-                allocator: kCFAllocatorDefault, parameterSetCount: sets.count,
-                parameterSetPointers: pointers, parameterSetSizes: sizes,
-                nalUnitHeaderLength: 4, extensions: nil,
-                formatDescriptionOut: &format)
-        } else {
-            status = CMVideoFormatDescriptionCreateFromH264ParameterSets(
-                allocator: kCFAllocatorDefault, parameterSetCount: sets.count,
-                parameterSetPointers: pointers, parameterSetSizes: sizes,
-                nalUnitHeaderLength: 4, formatDescriptionOut: &format)
-        }
-        return status == noErr ? format : nil
+        return withPointers(0, [], [])
     }
 
     /// Annex-B split: 3/4-byte start codes, trailing zeros trimmed.
