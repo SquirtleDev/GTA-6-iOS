@@ -116,20 +116,16 @@ struct PopupView: View {
                 .offset(y: -min(kbHeight * 0.22, 70))
                 // Prompts overlay: code popups sit above the number pad
                 // (keyboard shrinks the layout, so anchor from the top).
+                // Prompts: bottom-right normally; only lifted while the
+                // keyboard is up, and they restore to the bottom as soon
+                // as it dismisses (kbHeight back to 0).
                 VStack {
-                    if kind == .pairing || kind == .joinCode {
-                        HStack(spacing: s.w(36)) { Spacer(); prompts(s) }
-                            .padding(.top, s.h(346))
-                    }
                     Spacer()
-                    if kind != .pairing && kind != .joinCode {
-                        HStack(spacing: s.w(36)) { Spacer(); prompts(s) }
-                            .padding(.bottom, s.h(20))
-                    }
+                    HStack(spacing: s.w(36)) { Spacer(); prompts(s) }
+                        .padding(.bottom, kbHeight > 0 ? kbHeight + s.h(16) : s.h(20))
                 }
                 .padding(.trailing, s.w(24))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .offset(y: -min(kbHeight * 0.22, 70))
             }
         }
         .ignoresSafeArea()
