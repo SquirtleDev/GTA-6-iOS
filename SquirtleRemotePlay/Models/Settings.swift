@@ -47,6 +47,11 @@ struct AppSettings: Codable, Equatable {
     /// tonemapping is separate from the H.265 codec default). Migration flips the old fake-default On.
     var hdr = false; var hdrRealDefault: Bool? = nil
     var statsOverlay = false; var inputDelayCompensation = true
+    /// Picture in Picture for the stream/guest video. Optional
+    /// nil = ON (including old saves); PiP button + auto-PiP on
+    /// backgrounding only when on.
+    var pictureInPicture: Bool? = nil
+    var pictureInPictureOn: Bool { pictureInPicture ?? true }
     /// Guest display name shown in host request/queue. Empty =
     /// device name.
     var displayName: String? = nil
@@ -80,6 +85,27 @@ struct AppSettings: Codable, Equatable {
     var controlType: ControlType = .playStation
     var buttonSize = 7.0; var buttonOpacity = 8.0; var leftHandedFlip = false
     var touchVisibility: TouchVisibility = .autoHide
+    /// Touchpad swipe: drag on empty screen area = DualSense
+    /// touchpad finger (real touch coords to the PS5). OFF by
+    /// default (user-set 2026-12-23) — opt in, empty-area drags
+    /// otherwise do nothing.
+    var touchpadSwipe: Bool? = nil
+    var touchpadSwipeOn: Bool { touchpadSwipe ?? false }
+    /// Mouse look for Keyboard & Mouse (movement = right stick).
+    /// Opt-in, OFF by default; clicks always work in KBM mode.
+    var mouseLook: Bool? = nil
+    var mouseLookOn: Bool { mouseLook ?? false }
+    // Turbo / macros (Controller tab). Both OFF by default.
+    var turboEnabled: Bool? = nil
+    var turboOn: Bool { turboEnabled ?? false }
+    var turboButton: String? = nil
+    var turboButtonName: String { turboButton ?? "Cross" }
+    var turboRate: Int? = nil
+    var turboRateValue: Int { turboRate ?? 10 }
+    var macroEnabled: Bool? = nil
+    var macroOn: Bool { macroEnabled ?? false }
+    var macroPreset: String? = nil
+    var macroPresetName: String { macroPreset ?? "Sprint Jump" }
     // Guest
     var reconnectAutoResume = true
     // Host
@@ -88,12 +114,22 @@ struct AppSettings: Codable, Equatable {
     var hostOverride = true; var autoNextGuest = true; var maxGuestsQueue = 3 // fixed, not a setting
     var blockPSButton = true; var blockOptionsButton = true; var blockCaptureButton = true
     var backgroundHosting = true; var lowLatencyMode = true
+    /// Banned guests (stable guest device id + name at ban time).
+    /// Banned requests are denied before the approval popup.
+    var bannedGuests: [BannedGuest]? = nil
+    var bannedGuestList: [BannedGuest] { bannedGuests ?? [] }
     // Touch layout: legacy group centers seed the defaults; every
     // button is individually movable, saved normalized per control
     // id (see TouchLayout). Optional so old saved settings decode.
     var dpadCenter = CGPoint(x: 0.125, y: 0.44); var faceCenter = CGPoint(x: 0.875, y: 0.44)
     var leftStickCenter = CGPoint(x: 0.18, y: 0.735); var rightStickCenter = CGPoint(x: 0.74, y: 0.735)
     var buttonPositions: [String: CGPoint]? = nil
+}
+
+struct BannedGuest: Codable, Equatable, Identifiable {
+    var id: String          // stable guest device id (not session id)
+    var name: String
+    var bannedAt: Date = Date()
 }
 
 /// Simulator screenshot seed: `-SRPScreen <name>` launch argument opens a
@@ -162,6 +198,15 @@ enum PreviewSeed {
     /// Join codes never expire; refreshing instantly invalidates the old code.
     func refreshJoinCode() {
         s.joinCode = String((0..<8).map { _ in Character(String(Int.random(in: 0...9))) })
+    }
+    func banGuest(id: String, name: String) {
+        var list = s.bannedGuestList
+        list.removeAll { $0.id == id }
+        list.append(BannedGuest(id: id, name: name))
+        s.bannedGuests = list
+    }
+    func unbanGuest(id: String) {
+        s.bannedGuests = s.bannedGuestList.filter { $0.id != id }
     }
     func resetLayout() {
         let d = AppSettings()
