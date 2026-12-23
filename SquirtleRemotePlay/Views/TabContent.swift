@@ -7,6 +7,7 @@ import SwiftUI
 /// description title + divider + body. All sizes design units scaled by S.
 struct TabContent: View {
     @EnvironmentObject var store: SettingsStore
+    @ObservedObject var relay = RelayService.shared
     let tab: Tab
     let s: S
     @Binding var selected: Int
@@ -92,18 +93,27 @@ struct TabContent: View {
 
     @ViewBuilder private var guestRows: some View {
         Row(label: "Join Code", index: 0, selected: $selected, s: s, height: rowH) {
-            CycleText(text: seed ? "SQRT-7K2P" : (store.s.joinCode.isEmpty ? "Enter Code" : store.s.joinCode),
+            CycleText(text: seed ? "SQRT-7K2P"
+                      : (UserDefaults.standard.string(forKey: "guestJoinCode") ?? "Enter Code"),
                       s: s, dark: selected == 0)
         } action: { popup = .joinCode }
-        infoRow("Host", seed ? "Squirtle's PS5" : "—", 1)
-        infoRow("Connection", seed ? "84 ms" : "Not Connected", 2)
-        infoRow("Request Status", seed ? "Waiting" : "Idle", 3)
+        infoRow("Host", seed ? "Squirtle's PS5"
+                : (relay.guestState == .active ? "Connected" : "—"), 1)
+        infoRow("Connection", seed ? "84 ms"
+                : (relay.guestLatencyMs.map { "\($0) ms" } ?? "Not Connected"), 2)
+        infoRow("Request Status", seed ? "Waiting" : relay.guestStatusText, 3)
         infoRow("Permission", store.s.guestPermission.rawValue, 4)
         toggleRow("Reconnect Auto-Resume", $store.s.reconnectAutoResume, 5)
         wifiRow(6)
         Row(label: "Join Host", index: 7, selected: $selected, s: s, height: rowH) {
-            CycleText(text: "Send Request", s: s, dark: selected == 7)
-        } action: { popup = .joinCode }
+            CycleText(text: relay.guestState == .idle ? "Send Request" : "Leave",
+                      s: s, dark: selected == 7)
+        } action: {
+            if relay.guestState == .idle {
+                if let code = UserDefaults.standard.string(forKey: "guestJoinCode"),
+                   !code.isEmpty { relay.join(code: code) } else { popup = .joinCode }
+            } else { relay.leaveGuest() }
+        }
     }
 
     @ViewBuilder private var videoRows: some View {
@@ -367,6 +377,24 @@ struct TabContent: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text(store.s.joinCode.isEmpty ? "—" : store.s.joinCode)
                 .font(s.hf(38)).foregroundStyle(.white).noWrap().padding(.top, s.h(2))
+            if !seed {
+                Text(relay.hostStatusText)
+                    .font(s.f(17, .semibold)).foregroundStyle(Theme.pink).noWrap()
+                if let a = relay.queue.active {
+                    HStack(spacing: s.w(24)) {
+                        Text("Playing: \(a.name)").font(s.f(17))
+                            .foregroundStyle(Theme.lavender).noWrap()
+                        FooterPrompt(label: "KICK", symbol: "△", s: s) { relay.kick(id: a.id) }
+                    }
+                }
+                if !relay.queue.waiting.isEmpty {
+                    Text("Queue: " + relay.queue.waiting.map(\.name).joined(separator: ", "))
+                        .font(s.f(17)).foregroundStyle(Theme.lavender).noWrap()
+                }
+                Text("Guest input drives your PS5 while you stream. Video relay is next phase.")
+                    .font(s.f(16)).foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if seed {
                 Rectangle().fill(Theme.divider).frame(height: 1)
                 Text("GUEST REQUEST").font(s.hf(20)).foregroundStyle(.white).noWrap()
