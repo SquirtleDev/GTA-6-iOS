@@ -59,16 +59,25 @@ Bundle `com.squirtle.remoteplay`, iOS 17+, SwiftUI, XcodeGen.
 
 Local: `brew install xcodegen && xcodegen generate && open SquirtleRemotePlay.xcodeproj`
 
-## Chiaki integration (next milestone)
+## Chiaki integration (seam done, device verification next)
 
-1. Vendor chiaki-ng as a C static library (submodules nanopb / jerasure /
-   gf-complete), same pin family as the dashboard build; mind AGPL + OpenSSL
-   notices before any public release.
-2. Implement `ChiakiBridge`: UDP discovery (PS5 9302), registration with the
-   8-digit Link Device code (SharePlay enabled + Remote Play on; PIN used
-   once, never stored/logged), H.264/H.265 decode to `AVSampleBufferDisplayLayer`
-   or Metal, Opus audio, rumble out, `ControllerState` in.
-3. Implement `RelayBridge`: signaling maps join code → session, WebRTC
+Full plan/milestones: `CHIAKI.md`. Summary:
+
+1. ✅ C seam over pinned chiaki-ng (same commit as Squirtle Dashboard's
+   LAN stream): discovery (PS5 9302 / PS4 987), wake, pairing with the
+   8-digit Link Device code (+ PSN account ID on PS5; PIN used once,
+   never stored/logged; keys in Keychain only), stream session,
+   controller in, rumble out. `Native/ChiakiNative/`, Linux harness
+   56 checks green (`scripts/run-linux-harness.sh`).
+2. ✅ Swift side: `NativeChiakiBridge` (chiaki build only), VideoToolbox
+   Annex-B decode to `AVSampleBufferDisplayLayer`, Opus->PCM audio,
+   GameController + touch merge with deadzones, rumble to controller/
+   phone. Default build keeps the honest stub; nothing fakes a stream.
+3. ⏳ CI chiaki build: `scripts/fetch-chiaki.sh` +
+   `scripts/build-chiaki-ios.sh` (CMake iOS, Opus/OpenSSL static) +
+   `project.chiaki.yml` overlay; proposed workflow in `CI/`. First
+   Swift compile + device stream test happen there/on iPhone.
+4. Then `RelayBridge`: signaling maps join code → session, WebRTC
    passthrough video host→guest, controller state + voice guest↔host,
    host approve/kick/override, queue max 3.
-4. Metal upscale (FSR-style) + motion frame gen on the guest side.
+5. Metal upscale (FSR-style) + motion frame gen on the guest side.
