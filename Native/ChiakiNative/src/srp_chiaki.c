@@ -505,6 +505,14 @@ static int clampi(int v, int lo, int hi)
 void srp_set_controller(uint32_t buttons, int l2, int r2,
                         int lx, int ly, int rx, int ry)
 {
+	srp_set_controller_touch(buttons, l2, r2, lx, ly, rx, ry,
+	                         false, 0, 0);
+}
+
+void srp_set_controller_touch(uint32_t buttons, int l2, int r2,
+                              int lx, int ly, int rx, int ry,
+                              bool touch_active, int touch_x, int touch_y)
+{
 	pthread_rwlock_rdlock(&g_session_rw);
 	pthread_mutex_lock(&g_lock);
 	ChiakiSession *session = g_session;
@@ -526,6 +534,17 @@ void srp_set_controller(uint32_t buttons, int l2, int r2,
 	state.left_y = (int16_t)clampi(ly, -32768, 32767);
 	state.right_x = (int16_t)clampi(rx, -32768, 32767);
 	state.right_y = (int16_t)clampi(ry, -32768, 32767);
+	if(touch_active) {
+		/* Stable touch id 0 while the finger is down; chiaki
+		 * diffs prev/now state into touchpad down/move/up
+		 * feedback events. Coords: DualSense pad 1920x1080. */
+		int tx = clampi(touch_x, -1000, 1000);
+		int ty = clampi(touch_y, -1000, 1000);
+		state.touches[0].id = 0;
+		state.touches[0].x = (uint16_t)((tx + 1000) * 1920 / 2000);
+		state.touches[0].y = (uint16_t)((ty + 1000) * 1080 / 2000);
+		state.touch_id_next = 1;
+	}
 	chiaki_session_set_controller_state(session, &state);
 	pthread_rwlock_unlock(&g_session_rw);
 }
