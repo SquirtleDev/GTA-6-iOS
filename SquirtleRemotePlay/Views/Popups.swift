@@ -51,7 +51,18 @@ struct PopupView: View {
                         // PS5 registration also needs the PSN account ID
                         // (8 bytes). Without it pairing silently failed.
                         VStack(alignment: .leading, spacing: s.h(6)) {
-                            Text("PSN ACCOUNT ID").font(s.hf(17)).foregroundStyle(.white).noWrap()
+                            Button { Task { await psnLogin() } } label: {
+                                HStack(spacing: s.w(10)) {
+                                    Image(systemName: "person.crop.circle.fill")
+                                    Text(PairedHostStore.loadPSNAccountID() != nil
+                                         ? "PSN SIGNED IN \u2713 — TAP TO SWITCH"
+                                         : "SIGN IN TO PSN (AUTO ACCOUNT ID)")
+                                }
+                                .font(s.hf(19)).foregroundStyle(Theme.ink)
+                                .padding(.horizontal, s.w(18)).frame(height: s.h(46))
+                                .background(Color.white.opacity(0.92))
+                            }.buttonStyle(.plain)
+                            Text("or paste PSN ACCOUNT ID manually").font(s.hf(17)).foregroundStyle(.white).noWrap()
                             TextField("Paste account ID (base64 or hex)", text: $psnID)
                                 .font(s.f(17)).foregroundStyle(.white)
                                 .autocorrectionDisabled().textInputAutocapitalization(.never)
@@ -227,6 +238,22 @@ struct PopupView: View {
         return nil
     }
 
+    private func psnLogin() async {
+        guard !busy else { return }
+        busy = true; status = "Opening Sony sign-in\u2026"
+        do {
+            let id = try await PSNLogin.shared.fetchAccountID()
+            PairedHostStore.savePSNAccountID(id)
+            psnID = id.base64EncodedString()
+            status = "PSN signed in \u2713 Account ID saved. Enter PS5 code + PAIR."
+            MenuSounds.shared.play(.popupYes)
+        } catch {
+            status = "PSN SIGN-IN FAILED \u2014 \(error.localizedDescription)"
+            MenuSounds.shared.play(.backCancel)
+        }
+        busy = false
+    }
+
     private func confirm() {
         guard !busy else { return }
         switch kind {
@@ -248,9 +275,11 @@ struct PopupView: View {
                 }
                 let accountID = await MainActor.run { parsedPSNID() }
                 if console.isPS5 && accountID == nil {
-                    await MainActor.run {
-                        fail("PSN ACCOUNT ID NEEDED", "PS5 pairing needs your PSN account ID. Paste it above — it's saved only in Keychain.")
-                        psnFocused = true
+                    // Auto-run in-app PSN sign-in, then retry pairing.
+                    await MainActor.run { busy = false }
+                    await psnLogin()
+                    if await MainActor.run(body: { parsedPSNID() }) != nil {
+                        await MainActor.run { confirm() }
                     }
                     return
                 }
@@ -272,8 +301,7 @@ struct PopupView: View {
                     }
                 } catch ChiakiError.needsPSNAccountID {
                     await MainActor.run {
-                        fail("PSN ACCOUNT ID NEEDED", "Paste your PSN account ID above, then tap PAIR again.")
-                        psnFocused = true
+                        fail("PSN ACCOUNT ID NEEDED", "Tap SIGN IN TO PSN above, then PAIR again.")
                     }
                 } catch {
                     await MainActor.run {
