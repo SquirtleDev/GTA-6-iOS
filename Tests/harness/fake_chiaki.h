@@ -27,4 +27,5 @@ bool fake_emit_video(uint8_t *buf, size_t len, int32_t frames_lost);
 void fake_emit_audio_header(uint8_t channels, uint32_t rate, uint32_t frame_size);
 void fake_emit_audio_frame(uint8_t *buf, size_t len); /* opus -> PCM x2 */
 void fake_emit_log(const char *msg);
+void fake_emit_haptics_frame(uint8_t *buf, size_t len); /* raw S16LE stereo PCM */
 #endif
