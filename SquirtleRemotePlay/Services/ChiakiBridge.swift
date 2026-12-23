@@ -117,6 +117,11 @@ enum ChiakiError: Error, Equatable {
 
 protocol ChiakiBridge: AnyObject {
     var onEvent: ((StreamEvent) -> Void)? { get set }
+    /// Guest-media taps (in addition to onEvent, which the stream
+    /// view owns): raw Annex-B AU + codec, PCM16 + channels/rate.
+    /// Called on chiaki threads.
+    var onFrameTap: ((Data, Int) -> Void)? { get set }
+    var onAudioTap: ((Data, Int, Int) -> Void)? { get set }
     /// LAN discovery (UDP broadcast, PS5 9302 / PS4 987). Empty in stub.
     func discover() async -> [PS5Console]
     /// Pair with the 8-digit Link Device code (Remote Play on; PIN used
@@ -155,6 +160,8 @@ extension ChiakiBridge {
 
 final class StubChiakiBridge: ChiakiBridge {
     var onEvent: ((StreamEvent) -> Void)?
+    var onFrameTap: ((Data, Int) -> Void)?
+    var onAudioTap: ((Data, Int, Int) -> Void)?
     func discover() async -> [PS5Console] { [] }
     func pair(console: PS5Console, pin: String, psnAccountID: Data?) async throws {
         onEvent?(.notImplemented); throw ChiakiError.notLinked
