@@ -6,7 +6,7 @@ enum Tab: String, CaseIterable {
 }
 
 enum Popup: Identifiable {
-    case pairing, joinCode, guestRequest, sessionEnded, timesUp
+    case pairing, joinCode, guestRequest, sessionEnded, timesUp, displayName
     var id: Int { hashValue }
 }
 
@@ -26,6 +26,7 @@ final class MenuNavBox {
     var performRow: ((MenuIntent, Int) -> Void)?
 }
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject var store: SettingsStore
     @ObservedObject var relay = RelayService.shared
     @State private var showGuestControl = false
@@ -132,7 +133,23 @@ struct ContentView: View {
             if !code.isEmpty { relay.startHosting(code: code) }
         }
         .onChange(of: relay.guestState) { _, state in
-            if state == .active { showGuestControl = true }
+            // Active = control screen; queued = same screen in
+            // queue-watch view-only mode.
+            if state == .active || relay.isQueued { showGuestControl = true }
+        }
+        .onChange(of: store.s.voiceChat) { _, _ in MediaRelay.shared.refreshVoice() }
+        .onChange(of: store.micEnabled) { _, _ in MediaRelay.shared.refreshVoice() }
+        .onChange(of: store.s.micVolume) { _, _ in MediaRelay.shared.refreshVoice() }
+        .onChange(of: store.s.microphone) { _, _ in MediaRelay.shared.refreshVoice() }
+        .onChange(of: scenePhase) { _, phase in
+            // Background Hosting: keep relay/media alive in
+            // background (audio background mode + bg task).
+            if phase == .background, store.s.backgroundHosting,
+               !store.s.joinCode.isEmpty {
+                BackgroundHosting.shared.start()
+            } else if phase == .active {
+                BackgroundHosting.shared.stop()
+            }
         }
         .onChange(of: relay.queue.active?.id) { old, new in
             // Guest approved/promoted on THIS phone (host): start the
