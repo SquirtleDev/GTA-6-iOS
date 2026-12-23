@@ -32,6 +32,10 @@ final class ControllerInput {
     var touchState: ControllerState = .idle {
         didSet { emit() }
     }
+    /// Approved guest's relayed input (host side), merged third.
+    var guestState: ControllerState = .idle {
+        didSet { emit() }
+    }
     private var physicalState: ControllerState = .idle
 
     #if canImport(GameController)
@@ -73,7 +77,7 @@ final class ControllerInput {
     }
 
     private func emit() {
-        let merged = physicalState.merged(with: touchState)
+        let merged = physicalState.merged(with: touchState).merged(with: guestState)
             .applyingDeadzone(leftPercent: deadzoneLeftPercent,
                               rightPercent: deadzoneRightPercent)
         onState?(merged)
@@ -148,8 +152,22 @@ final class ControllerInput {
     /// 0...255 each. Plays on the connected controller's haptics when
     /// available, else the phone's. Adaptive triggers are NOT relayed
     /// (Remote Play exposes no real trigger force) — vibration only.
+    /// Diagnostics: throttled log line per rumble burst (stream log).
+    var onRumbleLog: ((String) -> Void)?
+    private var lastRumbleLog = Date.distantPast
+    private var rumbleEventCount = 0
+
     func playRumble(left: UInt8, right: UInt8) {
-        let strength = Double(max(left, right)) / 255.0 * vibrationStrength
+        rumbleEventCount += 1
+        let raw = Double(max(left, right)) / 255.0
+        // Game motors are often small values (30/255); sqrt curve +
+        // floor so a real rumble is actually felt on the phone.
+        let strength = raw <= 0 ? 0
+            : min(1, max(0.35, raw.squareRoot())) * vibrationStrength
+        if Date().timeIntervalSince(lastRumbleLog) > 2 {
+            lastRumbleLog = Date()
+            onRumbleLog?("rumble L\(left) R\(right) -> \(String(format: "%.2f", strength)) (events \(rumbleEventCount))")
+        }
         if strength <= 0.01 { DispatchQueue.main.async { [weak self] in self?.stopRumble() }; return }
         let sharpness = Double(right) / 255.0
         DispatchQueue.main.async { [weak self] in
@@ -157,9 +175,32 @@ final class ControllerInput {
         }
     }
 
+    /// One unmistakable buzz: proves the phone haptics path on connect
+    /// even if the game never sends rumble.
+    func testRumble() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.onRumbleLog?("test vibration")
+            let generator = UIImpactFeedbackGenerator(style: .heavy)
+            generator.prepare()
+            for i in 0..<3 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.18) {
+                    generator.impactOccurred(intensity: 1.0)
+                    generator.prepare()
+                }
+            }
+        }
+    }
+
     private func updateRumble(strength: Double, sharpness: Double) {
-        #if canImport(CoreHaptics)
-        if CHHapticEngine.capabilitiesForHardware().supportsHaptics {
+        // Physical controller connected: CoreHaptics on its motors.
+        // Phone-only: repeated heavy impact generator — the same path
+        // as the touch-button ticks that ARE felt on device. The old
+        // phone CoreHaptics continuous player was silent on device
+        // (audio-session/silent-switch interaction), so it is no
+        // longer the phone path.
+        #if canImport(CoreHaptics) && canImport(GameController)
+        if GCController.controllers().first?.haptics != nil {
             do {
                 try ensureHapticEngine()
                 if let player = hapticPlayer {
@@ -180,8 +221,9 @@ final class ControllerInput {
         if fallbackTimer == nil {
             let generator = UIImpactFeedbackGenerator(style: .heavy)
             generator.prepare()
+            generator.impactOccurred(intensity: CGFloat(strength))
             fallbackGenerator = generator
-            fallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.09, repeats: true) { [weak self] _ in
+            fallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
                 guard let self, self.fallbackStrength > 0.01 else { return }
                 self.fallbackGenerator?.impactOccurred(intensity: CGFloat(self.fallbackStrength))
                 self.fallbackGenerator?.prepare()
