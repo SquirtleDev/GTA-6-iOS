@@ -1,0 +1,66 @@
+# PROPOSED workflow — not active until uploaded to
+# .github/workflows/build-ios-ipa.yml (workflow files are a manual
+# upload). Replaces the scaffold workflow once the parent decides the
+# chiaki build is the default; until then the existing UI-only workflow
+# stays the green IPA path. Runner: macos-26 primary per policy.
+name: Build iOS IPA (Chiaki) (macos-26-intel fallback)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Decode binary assets (backdrop + menu sounds)
+        run: python3 scripts/decode-assets.py
+
+      - name: Cache native deps (Opus + OpenSSL)
+        uses: actions/cache@v4
+        with:
+          path: Native/deps
+          key: chiaki-deps-${{ hashFiles('scripts/build-chiaki-ios.sh') }}
+
+      - name: Fetch pinned chiaki-ng (LAN-only subset)
+        env:
+          # Pre-generated takion.pb.c/h live in the dashboard repo; until
+          # they are committed here, CI must supply them. See CHIAKI.md.
+          TAKION_PB_DIR: Native/takion-pb
+        run: bash scripts/fetch-chiaki.sh
+
+      - name: Build native chiaki (CMake, iOS arm64)
+        run: bash scripts/build-chiaki-ios.sh
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project (base + chiaki overlay)
+        run: xcodegen generate --spec project.yml --spec project.chiaki.yml
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild -project SquirtleRemotePlay.xcodeproj \
+            -scheme SquirtleRemotePlay \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          APP=$(find build -name "SquirtleRemotePlay.app" -type d | head -1)
+          test -n "$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -r SquirtleRemotePlay.ipa Payload
+          ls -lh SquirtleRemotePlay.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: SquirtleRemotePlay-ipa-chiaki
+          path: SquirtleRemotePlay.ipa
