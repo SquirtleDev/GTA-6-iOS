@@ -362,6 +362,8 @@ struct ContentView: View {
             store.s.statsOverlay = d.statsOverlay; store.s.streamLog = d.streamLog
             store.s.inputDelayCompensation = d.inputDelayCompensation; store.s.aspect = d.aspect
             store.s.jitterBuffer = d.jitterBuffer; store.s.fec = d.fec; store.s.qosMarking = d.qosMarking
+            store.s.frameGenTarget = d.frameGenTarget; store.s.motionVectors = d.motionVectors
+            store.s.autoDisableSlow = d.autoDisableSlow
         case .audio:
             store.s.voiceChat = d.voiceChat; store.s.gameVolume = d.gameVolume
             store.micEnabled = true; store.s.micVolume = d.micVolume
