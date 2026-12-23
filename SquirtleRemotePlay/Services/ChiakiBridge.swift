@@ -126,6 +126,11 @@ protocol ChiakiBridge: AnyObject {
     func startStream(console: PS5Console, quality: String, hdr: Bool, codec: String) async throws
     func stopStream()
     func sendController(_ state: ControllerState)
+    /// Touch overlay state: merged with physical controller + deadzones
+    /// in the bridge (never sent raw, which would stomp the pad).
+    func setTouchState(_ state: ControllerState)
+    /// Settings wiring: deadzones (percent), vibration strength 0...1.
+    func configureInput(deadzoneLeft: Double, deadzoneRight: Double, vibration: Double)
     /// Answer a .loginPinRequest event only (see srp_set_login_pin note).
     func setLoginPin(_ pin: String)
     func requestIDR()
@@ -133,6 +138,8 @@ protocol ChiakiBridge: AnyObject {
 }
 
 extension ChiakiBridge {
+    func setTouchState(_ state: ControllerState) {}
+    func configureInput(deadzoneLeft: Double, deadzoneRight: Double, vibration: Double) {}
     func pair(console: PS5Console, pin: String) async throws {
         try await pair(console: console, pin: pin, psnAccountID: nil)
     }
