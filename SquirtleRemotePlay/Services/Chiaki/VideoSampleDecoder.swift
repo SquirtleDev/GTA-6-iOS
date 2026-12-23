@@ -3,6 +3,7 @@ import AVFoundation
 import CoreMedia
 import VideoToolbox
 import UIKit
+import QuartzCore
 
 /// Annex-B (H.264/H.265) -> AVSampleBufferDisplayLayer decode path.
 ///
@@ -29,6 +30,21 @@ final class VideoSampleDecoder {
     private var enqueueCount = 0
     private var vtFailed = false
     private var enhancedSinceOutput = 0
+    /// Decode-health tracking. The old code reset the failure
+    /// counter whenever submittedCount > 0 — i.e. forever, once
+    /// any frame had ever decoded — so a VT session that broke
+    /// mid-stream (guest freeze, "enhance decode failed
+    /// (-12900)") failed every frame and the plain-path
+    /// fallback NEVER tripped. Track output *changes* instead.
+    private var lastSeenSubmitted = 0
+    private var lastOutputAt = 0.0
+    private var appliedConfig: EnhanceConfig?
+    /// Set from the VT callback thread on async decode error;
+    /// consumed on the enqueue thread (never invalidate a VT
+    /// session from inside its own callback).
+    private let vtLock = NSLock()
+    private var vtSessionBroken = false
+    private var vtAsyncFailures = 0
     /// True once a frame actually reached the display/Metal layer.
     private(set) var hasFirstFrame = false
     var onFirstFrame: (() -> Void)?
@@ -113,8 +129,26 @@ final class VideoSampleDecoder {
     }
 
     /// Attach display + Metal layers to a host view, aspect honored.
+    /// Apply settings; a config change re-arms enhancement, so
+    /// drop any broken VT session/failure state with it —
+    /// otherwise re-enabling after auto-disable reuses the
+    /// dead session and freezes again.
+    private func refreshEnhanceConfig() {
+        let config = EnhanceConfig.current()
+        if config != appliedConfig {
+            appliedConfig = config
+            if let vtSession { VTDecompressionSessionInvalidate(vtSession) }
+            vtSession = nil; vtFormat = nil; vtFailed = false
+            vtConsecutiveFailures = 0; enhancedSinceOutput = 0
+            lastSeenSubmitted = enhancer.submittedCount
+            lastOutputAt = 0
+            vtLock.lock(); vtSessionBroken = false; vtAsyncFailures = 0; vtLock.unlock()
+        }
+        enhancer.apply(config)
+    }
+
     func attach(to view: UIView, aspect: String) {
-        enhancer.apply(EnhanceConfig.current())
+        refreshEnhanceConfig()
         inputDelayCompensation = EnhanceConfig.inputDelayCompensation()
         enhancer.aspect = aspect
         enhancer.onLog = onLog
@@ -167,6 +201,8 @@ final class VideoSampleDecoder {
         if let vtSession { VTDecompressionSessionInvalidate(vtSession) }
         vtSession = nil; vtFormat = nil; vtFailed = false
         hasFirstFrame = false; enhancedSinceOutput = 0; vtConsecutiveFailures = 0
+        lastSeenSubmitted = 0; lastOutputAt = 0
+        vtLock.lock(); vtSessionBroken = false; vtAsyncFailures = 0; vtLock.unlock()
         formatDescription = nil
         parameterSets = [:]
         codec = -1
@@ -281,13 +317,24 @@ final class VideoSampleDecoder {
         enqueueCount += 1
         noteStats(bytes: payload.count)
         if enqueueCount % 30 == 0 {
-            enhancer.apply(EnhanceConfig.current())
+            refreshEnhanceConfig()
             inputDelayCompensation = EnhanceConfig.inputDelayCompensation()
         }
         syncLayerVisibility()
+        if vtFailed {
+            // Fell back to the plain layer mid-stream: it has no
+            // reference frames, so only a keyframe can start it.
+            // Drop P-frames + ask IDR (guest reassembler does
+            // the same on false) instead of feeding the plain
+            // layer reference-less frames that freeze/smear.
+            if enhancer.active || !isKeyframe {
+                if enhancer.active { vtFailed = false }
+                return false
+            }
+            vtFailed = false  // keyframe: plain path starts clean
+        }
         if enhancer.active {
-            if vtFailed { vtFailed = false; return false }  // IDR after fallback
-            return decodeEnhanced(sample, format: format)
+            return decodeEnhanced(sample, format: format, isKeyframe: isKeyframe)
         }
         if displayLayer.status == .failed {
             onLog?("video layer failed: \(String(describing: displayLayer.error)) — flushing, IDR")
@@ -348,20 +395,52 @@ final class VideoSampleDecoder {
                 return false
             }
             vtSession = session
-            vtConsecutiveFailures = 0
+            // NOTE: do not reset vtConsecutiveFailures here — a
+            // recreated session that keeps failing must still
+            // reach the plain-path fallback. Only real decoded
+            // output (below) clears the counter.
+            lastSeenSubmitted = enhancer.submittedCount
+            lastOutputAt = CACurrentMediaTime()
+            enhancedSinceOutput = 0
             onLog?("enhance decode session up\(codec == 2 ? " (HDR 10-bit)" : "")")
         }
         guard let vtSession else { return false }
+        // Async callback reported a decode error since the last
+        // frame: the session is poisoned, recreate it on the
+        // next (key)frame instead of feeding it forever.
+        vtLock.lock()
+        let broken = vtSessionBroken
+        let asyncFailures = vtAsyncFailures
+        vtSessionBroken = false; vtAsyncFailures = 0
+        vtLock.unlock()
+        if broken {
+            VTDecompressionSessionInvalidate(vtSession)
+            self.vtSession = nil; vtFormat = nil
+            vtConsecutiveFailures += max(asyncFailures, 1)
+            if vtConsecutiveFailures >= 3 {
+                enhancer.forceDisable(reason: "decode failing")
+                vtFailed = true
+            }
+            return false  // IDR; fresh session on the keyframe
+        }
         enhancedSinceOutput += 1
-        if enhancer.submittedCount > 0 {
+        let now = CACurrentMediaTime()
+        if enhancer.submittedCount != lastSeenSubmitted {
+            // Real output since last frame: healthy.
+            lastSeenSubmitted = enhancer.submittedCount
+            lastOutputAt = enhancer.lastSubmitAt > 0 ? enhancer.lastSubmitAt : now
             enhancedSinceOutput = 0
             vtConsecutiveFailures = 0
             if !hasFirstFrame { hasFirstFrame = true; onFirstFrame?() }
-        } else if enhancedSinceOutput > 90 {
-            // VT accepted 90 frames, produced nothing: fall back
-            // to the plain display-layer path instead of black.
-            onLog?("enhance decode produced no frames — plain path")
-            enhancer.forceDisable(reason: "no decoded output")
+        } else if enhancedSinceOutput > 90 ||
+                    (lastOutputAt > 0 && now - lastOutputAt > 2 && enhancedSinceOutput > 30) {
+            // Frames flowing in, nothing coming out (never
+            // started, or froze mid-stream): plain path + IDR
+            // instead of a frozen last frame forever.
+            onLog?("enhance decode stalled — plain path")
+            VTDecompressionSessionInvalidate(vtSession)
+            self.vtSession = nil; vtFormat = nil
+            enhancer.forceDisable(reason: "decode stalled")
             vtFailed = true
             return false
         }
@@ -370,17 +449,36 @@ final class VideoSampleDecoder {
         let status = VTDecompressionSessionDecodeFrame(
             vtSession, sampleBuffer: sample,
             flags: [._EnableAsynchronousDecompression],
-            infoFlagsOut: &infoFlags) { status, _, imageBuffer, _, _ in
+            infoFlagsOut: &infoFlags) { [weak self] status, _, imageBuffer, _, _ in
                 if status == noErr, let imageBuffer {
                     enhancer.submit(imageBuffer)
+                } else if status != noErr, let self {
+                    // Async errors were silently dropped before:
+                    // sync returned noErr, no frame ever arrived,
+                    // picture froze with no fallback. Flag the
+                    // session broken; enqueue thread recreates.
+                    self.vtLock.lock()
+                    self.vtSessionBroken = true
+                    self.vtAsyncFailures += 1
+                    self.vtLock.unlock()
                 }
             }
         if status != noErr {
             vtConsecutiveFailures += 1
-            onLog?("enhance decode failed (\(status)) — IDR")
-            if vtConsecutiveFailures >= 30 {
-                // Persistent decode failure (e.g. HDR profile VT
-                // won't take on this path): plain layer shows it.
+            // Throttle: this log lands in the guest pill; one
+            // line per failure spams it at frame rate.
+            if vtConsecutiveFailures == 1 || vtConsecutiveFailures % 30 == 0 {
+                onLog?("enhance decode failed (\(status)) — IDR")
+            }
+            // A failed session rarely recovers in place (lost
+            // reference = -12900 on every following frame).
+            // Invalidate now; the IDR keyframe gets a fresh
+            // session. Keyframes failing twice, or any three
+            // failures running, means enhancement itself is
+            // broken on this stream: plain path shows it.
+            VTDecompressionSessionInvalidate(vtSession)
+            self.vtSession = nil; vtFormat = nil
+            if vtConsecutiveFailures >= 3 || (isKeyframe && vtConsecutiveFailures >= 2) {
                 enhancer.forceDisable(reason: "decode failing")
                 vtFailed = true
             }
