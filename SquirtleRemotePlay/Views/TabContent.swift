@@ -63,7 +63,7 @@ struct TabContent: View {
     private var rowCount: Int {
         switch tab {
         case .guest: return 8
-        case .video: return 7
+        case .video: return 8
         case .controller: return 6
         case .audio: return 5
         case .controls: return 9
@@ -116,6 +116,9 @@ struct TabContent: View {
         toggleRow("HDR", $store.s.hdr, 4)
         toggleRow("Stats Overlay", $store.s.statsOverlay, 5)
         toggleRow("Input Delay Compensation", $store.s.inputDelayCompensation, 6)
+        cycleRow("Aspect", Binding(get: { store.s.aspectName },
+                                  set: { store.s.aspect = $0 }),
+                 ["16:9", "Fill", "Stretch"], 7)
     }
 
     @ViewBuilder private var controllerRows: some View {
@@ -421,6 +424,10 @@ struct TabContent: View {
             return ("INPUT DELAY COMPENSATION",
                     ["Keeps buffers as small as possible so inputs feel instant.",
                      "On a weak connection this can cause stutter."], true)
+        case (.video, 7):
+            return ("ASPECT",
+                    ["16:9 is the real PS5 picture with black bars on wider screens.",
+                     "Fill crops top/bottom to fill the screen. Stretch fills it by stretching the picture."], true)
         case (.controller, 0):
             return ("VIBRATION & HAPTICS STRENGTH",
                     ["The strength of vibration from your controller.",
