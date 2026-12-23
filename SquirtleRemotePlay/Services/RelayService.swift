@@ -49,6 +49,19 @@ final class RelayService: ObservableObject {
     /// Host-granted permission learned from approve (guest UI
     /// hides controls in View-only).
     @Published var guestPermissionGranted: GuestPermission = .control
+    /// Set by the app: persist a ban (SettingsStore.banGuest).
+    var onBanGuest: ((String, String) -> Void)?
+    /// Stable guest identity for the ban list: random UUID kept
+    /// in UserDefaults, sent only inside the encrypted relay.
+    static var guestDeviceID: String {
+        let key = "squirtleRemotePlay.guestDeviceID"
+        if let existing = UserDefaults.standard.string(forKey: key) {
+            return existing
+        }
+        let fresh = UUID().uuidString
+        UserDefaults.standard.set(fresh, forKey: key)
+        return fresh
+    }
     var displayName: String {
         settingsProvider?().displayNameValue ?? UIDevice.current.name
     }
@@ -176,14 +189,25 @@ final class RelayService: ObservableObject {
 
     private func publishHostHello(to: String? = nil) {
         hostClient?.send(RelayMessage(type: "host-hello", from: sessionID, to: to,
-                                      name: self.displayName))
+                                      name: self.displayName,
+                                         gid: Self.guestDeviceID))
     }
 
     private func handleHostMessage(_ msg: RelayMessage) {
         guard msg.from != sessionID else { return }
         switch msg.type {
         case "guest-request":
-            let guest = RelayGuest(id: msg.from, name: msg.name ?? "Guest")
+            let deviceID = msg.gid ?? msg.from
+            // Ban list: denied before the approval popup ever
+            // shows. Heartbeat re-requests get the same deny.
+            if settingsProvider?().bannedGuestList
+                .contains(where: { $0.id == deviceID }) == true {
+                hostClient?.send(RelayMessage(type: "deny", from: sessionID,
+                                              to: msg.from, name: "Banned by host"))
+                return
+            }
+            let guest = RelayGuest(id: msg.from, name: msg.name ?? "Guest",
+                                   deviceID: deviceID)
             if queue.request(guest) {
                 MenuSounds.shared.play(.popupYes)
             } else if queue.isPending(id: msg.from) {
@@ -213,7 +237,9 @@ final class RelayService: ObservableObject {
                 buttons: msg.buttons ?? 0,
                 leftX: msg.lx ?? 0, leftY: msg.ly ?? 0,
                 rightX: msg.rx ?? 0, rightY: msg.ry ?? 0,
-                l2: msg.l2 ?? 0, r2: msg.r2 ?? 0)
+                l2: msg.l2 ?? 0, r2: msg.r2 ?? 0,
+                touchpadX: msg.tpx ?? 0, touchpadY: msg.tpy ?? 0,
+                touchpadActive: msg.tpa ?? false)
                 .filtering(blockPS: s.blockPSButton,
                            blockOptions: s.blockOptionsButton,
                            blockShare: s.blockCaptureButton)
@@ -307,6 +333,22 @@ final class RelayService: ObservableObject {
         syncHostMedia()
     }
 
+    /// Ban a guest for good: persist device id, deny + remove
+    /// now, future requests auto-denied (see guest-request).
+    func ban(_ guest: RelayGuest) {
+        onBanGuest?(guest.deviceID.isEmpty ? guest.id : guest.deviceID,
+                    guest.name)
+        onHostLog?("guest \(guest.name) banned")
+        hostClient?.send(RelayMessage(type: "deny", from: sessionID,
+                                      to: guest.id, name: "Banned by host"))
+        queue.deny(id: guest.id)
+        _ = queue.remove(id: guest.id,
+                         autoPromote: settingsProvider?().autoNextGuest ?? true)
+        onGuestInput?(.idle)
+        broadcastPositions()
+        syncHostMedia()
+    }
+
     private func sendApprove(to id: String, position: Int) {
         let s = settingsProvider?()
         hostClient?.send(RelayMessage(type: "approve", from: sessionID, to: id,
@@ -351,7 +393,8 @@ final class RelayService: ObservableObject {
                 self.guestState = .requesting
                 self.guestRequestSentAt = Date()
                 client.send(RelayMessage(type: "guest-request", from: self.sessionID,
-                                         name: self.displayName))
+                                         name: self.displayName,
+                                         gid: Self.guestDeviceID))
                 self.startGuestTimeout(code: code)
             }
         }
@@ -362,7 +405,8 @@ final class RelayService: ObservableObject {
                 guard let self, self.guestCode == code,
                       self.guestState == .requesting else { return }
                 client.send(RelayMessage(type: "guest-request", from: self.sessionID,
-                                         name: self.displayName))
+                                         name: self.displayName,
+                                         gid: Self.guestDeviceID))
             }
         }
         client.onMessage = { [weak self] msg in
@@ -407,7 +451,8 @@ final class RelayService: ObservableObject {
                 if self.guestState == .requesting {
                     self.guestClient?.send(RelayMessage(
                         type: "guest-request", from: self.sessionID,
-                        name: self.displayName))
+                        name: self.displayName,
+                                         gid: Self.guestDeviceID))
                 } else { return }
             }
             try? await Task.sleep(nanoseconds: 6_000_000_000)
@@ -444,7 +489,8 @@ final class RelayService: ObservableObject {
             guestIntentionalExit = true
             guestTimeoutTask?.cancel()
             guestHeartbeatTask?.cancel(); guestHeartbeatTask = nil
-            guestState = .denied
+            guestState = msg.name == "Banned by host"
+                ? .error("Banned by host") : .denied
             MediaRelay.shared.stopGuest()
         case "bye":
             if guestState == .active || guestState == .requesting
@@ -481,7 +527,8 @@ final class RelayService: ObservableObject {
                 if tick > 0, tick % 100 == 0 {
                     self.guestClient?.send(RelayMessage(
                         type: "guest-request", from: self.sessionID,
-                        name: self.displayName))
+                        name: self.displayName,
+                                         gid: Self.guestDeviceID))
                 }
                 tick += 1
                 try? await Task.sleep(nanoseconds: 100_000_000)
@@ -508,10 +555,16 @@ final class RelayService: ObservableObject {
         if count { guestInputsSent += 1 }
         // Droppable: never queue stale input behind a reconnect —
         // the 10 Hz heartbeat resends the current held state.
+        // Guest-side turbo (guest's own setting) pulses here;
+        // heartbeat resends re-enter publish, so a held button
+        // keeps pulsing at the heartbeat rate or faster.
+        let state = Turbo.apply(state, config: InputEffectsConfig.current())
         guestClient.send(RelayMessage(
             type: "input", from: sessionID, buttons: state.buttons,
             lx: state.leftX, ly: state.leftY, rx: state.rightX, ry: state.rightY,
-            l2: state.l2, r2: state.r2), droppable: true)
+            l2: state.l2, r2: state.r2,
+            tpx: state.touchpadX, tpy: state.touchpadY,
+            tpa: state.touchpadActive), droppable: true)
     }
 
     var isQueued: Bool { if case .queued = guestState { return true }; return false }
