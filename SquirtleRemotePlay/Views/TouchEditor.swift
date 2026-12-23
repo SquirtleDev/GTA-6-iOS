@@ -23,12 +23,22 @@ struct TouchEditorView: View {
                 stick(center: $store.s.leftStickCenter, in: g, label: xbox ? "LS" : "L3")
                 stick(center: $store.s.rightStickCenter, in: g, label: xbox ? "RS" : "R3")
                 if !(isGuest && store.s.blockPSButton) {
-                    // Real PlayStation / Xbox logo button, center bottom.
-                    Text(xbox ? "XBOX" : "PS").font(Theme.font(15, .bold)).foregroundStyle(.white)
-                        .frame(width: 54, height: 54)
-                        .background(Circle().fill(Color.black.opacity(0.45)))
-                        .overlay(Circle().stroke(Color.white.opacity(0.7), lineWidth: 1.5))
-                        .position(x: g.size.width / 2, y: g.size.height * 0.80)
+                    // Real PlayStation logo button, center bottom (exact white
+                    // logo asset, decoded from AssetsEncoded in CI — never
+                    // redrawn, never the letters "PS").
+                    Group {
+                        if !xbox, let url = Bundle.main.url(forResource: "ps-logo", withExtension: "png"),
+                           let img = UIImage(contentsOfFile: url.path) {
+                            Image(uiImage: img).resizable().scaledToFit()
+                                .frame(width: 30, height: 24)
+                        } else {
+                            Text("XBOX").font(Theme.font(13, .bold)).foregroundStyle(.white)
+                        }
+                    }
+                    .frame(width: 54, height: 54)
+                    .background(Circle().fill(Color.black.opacity(0.45)))
+                    .overlay(Circle().stroke(Color.white.opacity(0.7), lineWidth: 1.5))
+                    .position(x: g.size.width / 2, y: g.size.height * 0.80)
                 }
                 sliderPanel.position(x: g.size.width / 2, y: g.size.height - 52)
             }.opacity(1)
