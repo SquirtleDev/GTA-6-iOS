@@ -3,6 +3,7 @@
 #   scripts/fetch-chiaki.sh && scripts/build-chiaki-ios.sh
 #   xcodegen generate --spec project.yml --spec project.chiaki.yml
 # Paths assume IOS_PLATFORM=OS64 (device arm64) outputs.
+name: SquirtleRemotePlay
 targets:
   SquirtleRemotePlay:
     settings:
