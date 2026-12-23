@@ -15,7 +15,24 @@ struct AppSettings: Codable, Equatable {
     /// Video aspect: "16:9" (default, black bars) / "Fill" (crop) / "Stretch".
     var aspect: String? = "16:9"
     var aspectName: String { aspect ?? "16:9" }
-    var hdr = true; var statsOverlay = true; var inputDelayCompensation = true
+    var hdr = true; var statsOverlay = false; var inputDelayCompensation = true
+    /// Debug stream log over the video (Takion/network lines).
+    /// Optional + nil-default = OFF even for settings saved before
+    /// this row existed; logs still collect for the connecting/
+    /// failed panel. Turn on in Video tab only when debugging.
+    var streamLog: Bool? = nil
+    var streamLogShown: Bool { streamLog ?? false }
+    /// Guest-video jitter buffer (hold/reorder window on the guest)
+    /// and FEC parity on forwarded guest video. Optional nil =
+    /// ON, including for settings saved before these rows existed.
+    var jitterBuffer: Bool? = nil
+    var jitterBufferOn: Bool { jitterBuffer ?? true }
+    var fec: Bool? = nil
+    var fecOn: Bool { fec ?? true }
+    /// QoS/DSCP marking (EF) on guest media + input sockets so
+    /// routers/WiFi prioritize them. Optional nil = ON.
+    var qosMarking: Bool? = nil
+    var qosMarkingOn: Bool { qosMarking ?? true }
     // Controller
     var vibrationStrength = 10.0; var deadzoneLeft = 4.0; var deadzoneRight = 4.0; var menuHaptics = 7.0
     // Audio
