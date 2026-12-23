@@ -45,7 +45,7 @@ struct ControlSchemeView: View {
                     .foregroundStyle(t == .controls ? Theme.darkText : .white).noWrap()
                     .padding(.horizontal, s.w(11)).frame(height: s.h(18))
                     .background(Parallelogram(slant: s.w(6))
-                        .fill(t == .controls ? Color.white : Theme.tabFill))
+                        .fill(t == .controls ? Theme.selectedBar : Theme.tabFill))
                     .overlay(Parallelogram(slant: s.w(6))
                         .stroke(t == .controls ? Color.clear : Color.white.opacity(0.55), lineWidth: 1))
                     .onTapGesture { if t != .controls { dismiss() } }
@@ -88,7 +88,7 @@ struct ControlSchemeView: View {
                         .foregroundStyle(Theme.darkText).noWrap()
                 }
                 .padding(.horizontal, s.w(14)).frame(height: s.h(36))
-                .background(Color.white)
+                .background(Theme.selectedBar)
                 .contentShape(Rectangle())
                 .onTapGesture { cycleType() }
                 Text("PREVIEW").font(s.hf(22)).foregroundStyle(.white).noWrap()
@@ -101,7 +101,7 @@ struct ControlSchemeView: View {
                         radio(selected: p == preview, s: s)
                     }
                     .padding(.horizontal, s.w(14)).frame(height: s.h(42))
-                    .background(p == preview ? Color.white : Color.clear)
+                    .background(p == preview ? Theme.selectedBar : Color.clear)
                     .overlay(alignment: .bottom) {
                         if p != preview { Rectangle().fill(Theme.divider).frame(height: 1) }
                     }
