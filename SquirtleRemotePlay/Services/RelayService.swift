@@ -42,6 +42,9 @@ final class RelayService: ObservableObject {
     private var guestTimeoutTask: Task<Void, Never>?
     private var lastInputSent = Date.distantPast
     private var lastInputState: ControllerState = .idle
+    private var guestHeartbeatTask: Task<Void, Never>?
+    private var hostInputWatchdog: Task<Void, Never>?
+    private var lastGuestInputAt = Date.distantPast
 
     private init() {}
 
@@ -119,6 +122,8 @@ final class RelayService: ObservableObject {
                            blockOptions: s.blockOptionsButton,
                            blockShare: s.blockCaptureButton)
             onGuestInput?(state)
+            lastGuestInputAt = Date()
+            startHostInputWatchdog()
         case "leave":
             let promoted = queue.remove(id: msg.from)
             if promoted != nil || queue.active == nil { onGuestInput?(.idle) }
@@ -126,6 +131,24 @@ final class RelayService: ObservableObject {
         case "ping":
             hostClient?.send(RelayMessage(type: "pong", from: sessionID, to: msg.from, ts: msg.ts))
         default: break
+        }
+    }
+
+    /// Guest input is QoS 0: if it stops (guest app killed, network
+    /// drop) clear the injected state so no button sticks on the PS5.
+    /// Guest resends held state at 10 Hz, so 2 s of silence = gone.
+    private func startHostInputWatchdog() {
+        guard hostInputWatchdog == nil else { return }
+        hostInputWatchdog = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self else { return }
+                if self.queue.active == nil { break }
+                if Date().timeIntervalSince(self.lastGuestInputAt) > 2 {
+                    self.onGuestInput?(.idle)
+                }
+            }
+            self?.hostInputWatchdog = nil
         }
     }
 
@@ -163,6 +186,16 @@ final class RelayService: ObservableObject {
     func join(code: String) {
         let code = code.trimmingCharacters(in: .whitespaces).uppercased()
         guard !code.isEmpty else { guestState = .error("Enter a join code first"); return }
+        // Re-joining the same code while already in would send leave +
+        // request on two connections; if the host processed request
+        // first it resent approval, then leave removed the guest —
+        // guest screen said YOU HAVE CONTROL while host had dropped
+        // them and input went nowhere. Same code = already in, no-op.
+        if guestCode == code, guestState == .active || guestState == .requesting
+            || guestState == .connecting {
+            return
+        }
+        if case .queued = guestState, guestCode == code { return }
         leaveGuest()
         guestCode = code
         guestState = .connecting
@@ -192,6 +225,9 @@ final class RelayService: ObservableObject {
 
     func leaveGuest() {
         guestTimeoutTask?.cancel()
+        guestHeartbeatTask?.cancel()
+        guestHeartbeatTask = nil
+        lastInputState = .idle
         if let guestClient {
             guestClient.send(RelayMessage(type: "leave", from: sessionID))
             guestClient.disconnect()
@@ -229,10 +265,10 @@ final class RelayService: ObservableObject {
         case "approve":
             guestTimeoutTask?.cancel()
             guestState = (msg.position ?? 0) == 0 ? .active : .queued(msg.position ?? 1)
-            guestClient?.send(RelayMessage(type: "ping", from: sessionID,
-                                           ts: Date().timeIntervalSince1970))
+            startGuestHeartbeat()
         case "deny":
             guestTimeoutTask?.cancel()
+            guestHeartbeatTask?.cancel(); guestHeartbeatTask = nil
             guestState = .denied
         case "bye":
             if guestState == .active || guestState == .requesting { guestState = .noHost }
@@ -242,17 +278,53 @@ final class RelayService: ObservableObject {
         }
     }
 
+    /// While approved: ping for latency, resend held input state
+    /// (QoS 0 drops must not lose a held button), and re-send the
+    /// request every 10 s as a heartbeat. Host answers a known guest
+    /// with its position; if the host lost the guest (restart, race)
+    /// the request reappears as a fresh approval popup instead of
+    /// the guest silently controlling nothing.
+    private func startGuestHeartbeat() {
+        guard guestHeartbeatTask == nil else { return }
+        guestHeartbeatTask = Task { [weak self] in
+            var tick = 0
+            while !Task.isCancelled {
+                guard let self, self.guestClient != nil else { return }
+                if self.guestState == .active {
+                    self.publishGuestInput(self.lastInputState, force: true)
+                }
+                if tick % 50 == 0 {
+                    self.guestClient?.send(RelayMessage(
+                        type: "ping", from: self.sessionID,
+                        ts: Date().timeIntervalSince1970))
+                }
+                if tick > 0, tick % 100 == 0 {
+                    self.guestClient?.send(RelayMessage(
+                        type: "guest-request", from: self.sessionID,
+                        name: UIDevice.current.name))
+                }
+                tick += 1
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+        }
+    }
+
     /// Guest controller input -> host. Throttled to ~30 Hz, sent
     /// immediately on button changes so taps never wait.
     func sendGuestInput(_ state: ControllerState) {
-        guard guestState == .active, let guestClient else { return }
+        guard guestState == .active, guestClient != nil else { return }
         let now = Date()
         let buttonsChanged = state.buttons != lastInputState.buttons
             || (state.l2 > 0) != (lastInputState.l2 > 0)
             || (state.r2 > 0) != (lastInputState.r2 > 0)
-        guard buttonsChanged || now.timeIntervalSince(lastInputSent) >= 1.0 / 30.0 else { return }
-        lastInputSent = now
         lastInputState = state
+        guard buttonsChanged || now.timeIntervalSince(lastInputSent) >= 1.0 / 30.0 else { return }
+        publishGuestInput(state, force: false)
+    }
+
+    private func publishGuestInput(_ state: ControllerState, force: Bool) {
+        guard guestState == .active, let guestClient else { return }
+        lastInputSent = Date()
         guestClient.send(RelayMessage(
             type: "input", from: sessionID, buttons: state.buttons,
             lx: state.leftX, ly: state.leftY, rx: state.rightX, ry: state.rightY,
