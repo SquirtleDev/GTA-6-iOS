@@ -10,7 +10,12 @@ struct PopupView: View {
     @Environment(\.dismiss) var dismiss
     let kind: Popup
     @State private var code: String
+    @State private var psnID = ""
+    @State private var status = ""
+    @State private var busy = false
+    @State private var toast: GTAToast?
     @FocusState private var codeFocused: Bool
+    @FocusState private var psnFocused: Bool
 
     init(kind: Popup) {
         self.kind = kind
@@ -42,6 +47,30 @@ struct PopupView: View {
                             .font(s.f(16, .regular)).foregroundStyle(Theme.lavender).noWrap()
                             .padding(.top, s.h(18))
                     }
+                    if kind == .pairing {
+                        // PS5 registration also needs the PSN account ID
+                        // (8 bytes). Without it pairing silently failed.
+                        VStack(alignment: .leading, spacing: s.h(6)) {
+                            Text("PSN ACCOUNT ID").font(s.hf(17)).foregroundStyle(.white).noWrap()
+                            TextField("Paste account ID (base64 or hex)", text: $psnID)
+                                .font(s.f(17)).foregroundStyle(.white)
+                                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                                .focused($psnFocused)
+                                .padding(.horizontal, s.w(12)).frame(width: s.w(430), height: s.h(38))
+                                .background(Color.black.opacity(0.35))
+                                .overlay(Rectangle().stroke(Theme.pink.opacity(0.7), lineWidth: 1))
+                            Text(PairedHostStore.loadPSNAccountID() != nil
+                                 ? "Saved account ID on this device — leave blank to reuse it."
+                                 : "Find it in your PlayStation account settings. Saved only in Keychain.")
+                                .font(s.f(15, .regular)).foregroundStyle(Theme.lavender).noWrap()
+                        }.padding(.top, s.h(20))
+                    }
+                    if !status.isEmpty {
+                        HStack(spacing: s.w(12)) {
+                            if busy { ProgressView().tint(Theme.pink) }
+                            Text(status).font(s.f(18, .semibold)).foregroundStyle(Theme.pink).noWrap()
+                        }.padding(.top, s.h(18))
+                    }
                     Spacer()
                 }
                 .padding(.leading, s.w(295))
@@ -61,6 +90,7 @@ struct PopupView: View {
                 }
                 .padding(.trailing, s.w(24))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ToastOverlay(toast: $toast, s: s)
             }
         }
         .ignoresSafeArea()
@@ -163,21 +193,97 @@ struct PopupView: View {
         }
     }
 
+    private func fail(_ title: String, _ message: String) {
+        busy = false; status = ""
+        toast = GTAToast(title: title, subtitle: "Pairing failed", message: message)
+    }
+    /// PSN account ID: accept base64 (12 chars, PlayStation's form) or
+    /// 16-char hex; must decode to exactly 8 bytes. Blank = saved one.
+    private func parsedPSNID() -> Data? {
+        let raw = psnID.trimmingCharacters(in: .whitespaces)
+        if raw.isEmpty { return PairedHostStore.loadPSNAccountID() }
+        if let d = Data(base64Encoded: raw), d.count == 8 { return d }
+        let hex = raw.filter { $0.isHexDigit }
+        if hex.count == 16 {
+            var bytes = Data(); var i = hex.startIndex
+            while i < hex.endIndex {
+                let j = hex.index(i, offsetBy: 2)
+                if let b = UInt8(hex[i..<j], radix: 16) { bytes.append(b) }
+                i = j
+            }
+            if bytes.count == 8 { return bytes }
+        }
+        return nil
+    }
+
     private func confirm() {
-        MenuSounds.shared.play(.popupYes)
-        if kind == .pairing, code.count == 8 {
+        guard !busy else { return }
+        switch kind {
+        case .pairing:
+            guard code.count == 8 else {
+                fail("CODE TOO SHORT", "Enter all 8 digits from PS5 Settings › System › Remote Play › Link Device.")
+                codeFocused = true; return
+            }
+            MenuSounds.shared.play(.popupYes)
+            busy = true; status = "Searching for your PS5…"
             let pin = code
             Task {
-                // Real pairing: discover on LAN, pair with the Link Device
-                // PIN. Paired only flips on success (stub/PSN-ID-missing
-                // builds honestly stay unpaired).
-                if let console = await sharedChiakiBridge.discover().first,
-                   (try? await sharedChiakiBridge.pair(console: console, pin: pin)) != nil {
-                    await MainActor.run { store.s.paired = true }
+                let consoles = await sharedChiakiBridge.discover()
+                guard let console = consoles.first(where: { $0.isPS5 }) ?? consoles.first else {
+                    await MainActor.run {
+                        fail("NO PS5 FOUND", "No console answered on this WiFi. Same network as the PS5, Remote Play on, then try again.")
+                    }
+                    return
+                }
+                let accountID = await MainActor.run { parsedPSNID() }
+                if console.isPS5 && accountID == nil {
+                    await MainActor.run {
+                        fail("PSN ACCOUNT ID NEEDED", "PS5 pairing needs your PSN account ID. Paste it above — it's saved only in Keychain.")
+                        psnFocused = true
+                    }
+                    return
+                }
+                await MainActor.run { status = "Pairing with \(console.name)…" }
+                do {
+                    try await sharedChiakiBridge.pair(console: console, pin: pin,
+                                                      psnAccountID: accountID)
+                    if let accountID { PairedHostStore.savePSNAccountID(accountID) }
+                    await MainActor.run {
+                        store.s.paired = true; busy = false; status = "Paired ✓"
+                        toast = GTAToast(title: "PAIRED", subtitle: console.name,
+                                         message: "Your PS5 is paired. You can host a session now.",
+                                         isError: false)
+                    }
+                    try? await Task.sleep(nanoseconds: 1_600_000_000)
+                    await MainActor.run { dismiss() }
+                } catch ChiakiError.notLinked {
+                    await MainActor.run {
+                        fail("NOT IN THIS BUILD", "This IPA has no Chiaki engine linked. Install the Chiaki build to pair.")
+                    }
+                } catch ChiakiError.needsPSNAccountID {
+                    await MainActor.run {
+                        fail("PSN ACCOUNT ID NEEDED", "Paste your PSN account ID above, then tap PAIR again.")
+                        psnFocused = true
+                    }
+                } catch {
+                    await MainActor.run {
+                        fail("PAIRING FAILED", "The PS5 rejected the code or it expired. Get a fresh Link Device code and try again.")
+                    }
                 }
             }
+        case .joinCode:
+            guard code.count == 8 else {
+                toast = GTAToast(title: "CODE TOO SHORT", subtitle: "Join failed",
+                                 message: "Enter the host's full 8-digit join code.")
+                codeFocused = true; return
+            }
+            MenuSounds.shared.play(.popupYes)
+            store.s.joinCode = code
+            dismiss()
+        default:
+            MenuSounds.shared.play(.popupYes)
+            dismiss()
         }
-        dismiss()
     }
     private func cancel() {
         MenuSounds.shared.play(.backCancel)
