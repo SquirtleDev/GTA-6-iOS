@@ -33,7 +33,7 @@ OPENSSL_SHA256="2e8a40b01979afe8be0bbfb3de5dc1c6709fedb46d6c89c10da114ab5fc3d281
 if [ ! -f "$DEPS/lib/libopus.a" ]; then
   cd "$WORK"
   if [ ! -f "opus-$OPUS_VERSION.tar.gz" ]; then
-    curl -fLO "https://downloads.xiph.org/releases/opus/opus-$OPUS_VERSION.tar.gz"
+    curl -fL --retry 5 --retry-all-errors --retry-delay 3 -O "https://downloads.xiph.org/releases/opus/opus-$OPUS_VERSION.tar.gz"
   fi
   echo "$OPUS_SHA256  opus-$OPUS_VERSION.tar.gz" | shasum -a 256 -c -
   tar xzf "opus-$OPUS_VERSION.tar.gz"
@@ -53,7 +53,7 @@ fi
 if [ ! -f "$DEPS/lib/libcrypto.a" ]; then
   cd "$WORK"
   if [ ! -f "openssl-$OPENSSL_VERSION.tar.gz" ]; then
-    curl -fLO "https://www.openssl.org/source/openssl-$OPENSSL_VERSION.tar.gz"
+    curl -fL --retry 5 --retry-all-errors --retry-delay 3 -O "https://www.openssl.org/source/openssl-$OPENSSL_VERSION.tar.gz"
   fi
   echo "$OPENSSL_SHA256  openssl-$OPENSSL_VERSION.tar.gz" | shasum -a 256 -c -
   tar xzf "openssl-$OPENSSL_VERSION.tar.gz"
