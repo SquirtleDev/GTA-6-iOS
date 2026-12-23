@@ -18,7 +18,7 @@ struct ControlSchemeView: View {
             ZStack {
                 Backdrop()
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("SETTINGS").font(s.f(27, .bold)).foregroundStyle(.white).noWrap()
+                    Text("SETTINGS").font(s.hf(27)).foregroundStyle(.white).noWrap()
                         .padding(.top, s.h(14))
                     tabBar(s).padding(.top, s.h(7))
                     HStack(alignment: .top, spacing: 0) {
@@ -41,7 +41,7 @@ struct ControlSchemeView: View {
         HStack(spacing: s.w(3)) {
             ShoulderChip(label: "L1", s: s)
             ForEach(Tab.allCases, id: \.self) { t in
-                Text(t.rawValue).font(s.f(15, .bold))
+                Text(t.rawValue).font(s.hf(15))
                     .foregroundStyle(t == .controls ? Theme.darkText : .white).noWrap()
                     .padding(.horizontal, s.w(11)).frame(height: s.h(18))
                     .background(Parallelogram(slant: s.w(6))
@@ -78,24 +78,24 @@ struct ControlSchemeView: View {
         let typeIndex = (ControlType.allCases.firstIndex(of: store.s.controlType) ?? 0) + 1
         return HStack(alignment: .top, spacing: s.w(14)) {
             VStack(alignment: .leading, spacing: 0) {
-                Text("CONTROL SCHEME").font(s.f(24, .bold)).foregroundStyle(.white).noWrap()
+                Text("CONTROL SCHEME").font(s.hf(24)).foregroundStyle(.white).noWrap()
                     .padding(.top, s.h(44)).padding(.bottom, s.h(8))
                 HStack {
-                    Text(store.s.controlType.rawValue).font(s.f(20, .bold))
+                    Text(store.s.controlType.rawValue).font(s.hf(20))
                         .foregroundStyle(Theme.darkText).noWrap()
                     Spacer()
-                    Text("\(typeIndex) / 3  < >").font(s.f(20))
+                    Text("\(typeIndex) / 3  < >").font(s.hf(20, .medium))
                         .foregroundStyle(Theme.darkText).noWrap()
                 }
                 .padding(.horizontal, s.w(14)).frame(height: s.h(36))
                 .background(Color.white)
                 .contentShape(Rectangle())
                 .onTapGesture { cycleType() }
-                Text("PREVIEW").font(s.f(22, .bold)).foregroundStyle(.white).noWrap()
+                Text("PREVIEW").font(s.hf(22)).foregroundStyle(.white).noWrap()
                     .padding(.top, s.h(30)).padding(.bottom, s.h(8))
                 ForEach(previews, id: \.self) { p in
                     HStack {
-                        Text(p).font(s.f(20, p == preview ? .bold : .semibold))
+                        Text(p).font(s.f(19, p == preview ? .semibold : .regular))
                             .foregroundStyle(p == preview ? Theme.darkText : Theme.lavender).noWrap()
                         Spacer()
                         radio(selected: p == preview, s: s)
@@ -162,7 +162,7 @@ struct ControlSchemeView: View {
 
     private func diagram(_ s: S) -> some View {
         VStack(spacing: 0) {
-            Text(preview.uppercased()).font(s.f(24, .bold)).foregroundStyle(.white).noWrap()
+            Text(preview.uppercased()).font(s.hf(24)).foregroundStyle(.white).noWrap()
                 .padding(.top, s.h(30))
             Rectangle().fill(Theme.pink).frame(width: max(1.5, s.w(2)), height: s.h(54))
                 .padding(.top, s.h(8))
@@ -174,7 +174,7 @@ struct ControlSchemeView: View {
                     .frame(width: s.w(170), alignment: .leading)
             }.padding(.top, s.h(6))
             if store.s.controlType == .keyboardMouse {
-                Text("CLICK = R2 · RIGHT-CLICK = L2").font(s.f(16, .bold))
+                Text("CLICK = R2 · RIGHT-CLICK = L2").font(s.hf(16))
                     .foregroundStyle(.white).noWrap().padding(.top, s.h(8))
             }
         }
@@ -196,7 +196,7 @@ struct ControlSchemeView: View {
         }.padding(.top, s.h(18))
     }
     private func chip(_ t: String, _ s: S) -> some View {
-        Text(t).font(s.f(14, .bold)).foregroundStyle(Theme.darkText).noWrap()
+        Text(t).font(s.hf(14)).foregroundStyle(Theme.darkText).noWrap()
             .padding(.horizontal, s.w(7)).frame(minWidth: s.h(24), minHeight: s.h(24))
             .background(RoundedRectangle(cornerRadius: s.h(6)).fill(Color.white))
             .overlay(RoundedRectangle(cornerRadius: s.h(6)).stroke(Color.black.opacity(0.6), lineWidth: 1))
@@ -231,7 +231,7 @@ struct ControlSchemeView: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 HStack(spacing: s.w(6)) {
                     ForEach(Array(row.enumerated()), id: \.offset) { _, key in
-                        Text(key.0).font(s.f(14, .bold))
+                        Text(key.0).font(s.hf(14))
                             .foregroundStyle(key.1 ? Theme.darkText : .white).noWrap()
                             .frame(width: s.w(30 * key.2), height: s.h(36))
                             .background(RoundedRectangle(cornerRadius: s.h(6))
