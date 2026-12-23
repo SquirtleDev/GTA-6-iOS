@@ -379,16 +379,7 @@ final class StreamHostView: UIView {
     func attach() {
         #if CHIAKI_NATIVE_LINKED
         guard let bridge = sharedChiakiBridge as? NativeChiakiBridge else { return }
-        let layer = bridge.decoder.displayLayer
-        if layer.superlayer !== self.layer { self.layer.addSublayer(layer) }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.frame = bounds
-        // 16:9 = true picture/black bars, Fill = crop, Stretch = distort
-        layer.videoGravity = aspect == "Fill" ? .resizeAspectFill
-            : aspect == "Stretch" ? .resize : .resizeAspect
-        layer.contentsScale = window?.screen.scale ?? UIScreen.main.scale
-        CATransaction.commit()
+        bridge.decoder.attach(to: self, aspect: aspect)
         #endif
     }
 }
