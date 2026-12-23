@@ -176,9 +176,11 @@ final class NativeChiakiBridge: ChiakiBridge {
     }
 
     func sendController(_ state: ControllerState) {
-        srp_set_controller(state.buttons, Int32(state.l2), Int32(state.r2),
-                           Int32(state.leftX), Int32(state.leftY),
-                           Int32(state.rightX), Int32(state.rightY))
+        srp_set_controller_touch(state.buttons, Int32(state.l2), Int32(state.r2),
+                                 Int32(state.leftX), Int32(state.leftY),
+                                 Int32(state.rightX), Int32(state.rightY),
+                                 state.touchpadActive,
+                                 Int32(state.touchpadX), Int32(state.touchpadY))
     }
 
     func setLoginPin(_ pin: String) {
