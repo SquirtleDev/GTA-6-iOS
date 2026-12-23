@@ -13,7 +13,7 @@ struct PopupView: View {
     @State private var psnID = ""
     @State private var status = ""
     @State private var busy = false
-    @State private var toast: GTAToast?
+    @State private var kbHeight: CGFloat = 0
     @FocusState private var codeFocused: Bool
     @FocusState private var psnFocused: Bool
 
@@ -68,7 +68,7 @@ struct PopupView: View {
                     if !status.isEmpty {
                         HStack(spacing: s.w(12)) {
                             if busy { ProgressView().tint(Theme.pink) }
-                            Text(status).font(s.f(18, .semibold)).foregroundStyle(Theme.pink).noWrap()
+                            Text(status).font(s.f(18, .semibold)).foregroundStyle(Theme.pink).fixedSize(horizontal: false, vertical: true).frame(width: s.w(560), alignment: .leading)
                         }.padding(.top, s.h(18))
                     }
                     Spacer()
@@ -90,11 +90,21 @@ struct PopupView: View {
                 }
                 .padding(.trailing, s.w(24))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                ToastOverlay(toast: $toast, s: s)
             }
         }
         .ignoresSafeArea()
-        .ignoresSafeArea(.keyboard)
+        // Keyboard avoidance: whole screen shifts UP so code + fields +
+        // prompts stay visible above the keyboard. No text overlay.
+        .offset(y: -kbHeight * 0.52)
+        .animation(.easeOut(duration: 0.25), value: kbHeight)
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIResponder.keyboardWillShowNotification)) { n in
+            if let f = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
+                kbHeight = f.height
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIResponder.keyboardWillHideNotification)) { _ in kbHeight = 0 }
         .onAppear { if kind == .pairing || kind == .joinCode { codeFocused = true } }
     }
 
@@ -194,8 +204,9 @@ struct PopupView: View {
     }
 
     private func fail(_ title: String, _ message: String) {
-        busy = false; status = ""
-        toast = GTAToast(title: title, subtitle: "Pairing failed", message: message)
+        busy = false
+        status = "\(title) — \(message)"
+        MenuSounds.shared.play(.backCancel) // error sound
     }
     /// PSN account ID: accept base64 (12 chars, PlayStation's form) or
     /// 16-char hex; must decode to exactly 8 bytes. Blank = saved one.
@@ -249,10 +260,9 @@ struct PopupView: View {
                                                       psnAccountID: accountID)
                     if let accountID { PairedHostStore.savePSNAccountID(accountID) }
                     await MainActor.run {
-                        store.s.paired = true; busy = false; status = "Paired ✓"
-                        toast = GTAToast(title: "PAIRED", subtitle: console.name,
-                                         message: "Your PS5 is paired. You can host a session now.",
-                                         isError: false)
+                        store.s.paired = true; busy = false
+                        status = "PAIRED ✓ \(console.name) — you can host now."
+                        MenuSounds.shared.play(.popupYes)
                     }
                     try? await Task.sleep(nanoseconds: 1_600_000_000)
                     await MainActor.run { dismiss() }
@@ -273,8 +283,8 @@ struct PopupView: View {
             }
         case .joinCode:
             guard code.count == 8 else {
-                toast = GTAToast(title: "CODE TOO SHORT", subtitle: "Join failed",
-                                 message: "Enter the host's full 8-digit join code.")
+                status = "CODE TOO SHORT — enter the host's full 8-digit join code."
+                MenuSounds.shared.play(.backCancel)
                 codeFocused = true; return
             }
             MenuSounds.shared.play(.popupYes)
