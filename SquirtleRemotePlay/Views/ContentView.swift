@@ -68,6 +68,7 @@ struct ContentView: View {
                 footer(s)
             }
         }
+        .task { _ = await sharedChiakiBridge.discover() }
         .fullScreenCover(item: $popup) { p in
             PopupView(kind: p).environmentObject(store)
         }
