@@ -1,6 +1,25 @@
 import SwiftUI
 
-// GTA VI settings style, 1:1 with the approved previews (2340x1316).
+// GTA VI settings style, 1:1 with the approved previews.
+// Previews are a 1170x658 design canvas (2340x1316 @2x). Every size below
+// is in design units; `S` scales x by width/1170 and y/fonts by
+// height/658, so proportions match the previews on any landscape phone
+// and tab/row labels can never wrap or clip (the old fixed-pt layout
+// rendered ~2x too big: CONTROLLER/CONTROLS wrapped, MENU SOUND clipped).
+struct S {
+    let x: CGFloat
+    let y: CGFloat
+    init(_ size: CGSize) {
+        x = size.width / 1170
+        y = size.height / 658
+    }
+    func w(_ d: CGFloat) -> CGFloat { d * x }
+    func h(_ d: CGFloat) -> CGFloat { d * y }
+    func f(_ d: CGFloat, _ weight: Font.Weight = .semibold) -> Font {
+        Theme.font(d * y, weight)
+    }
+}
+
 enum Theme {
     static let lavender = Color(red: 0.82, green: 0.76, blue: 0.92)
     static let muted = Color(red: 0.72, green: 0.66, blue: 0.84)
@@ -13,10 +32,18 @@ enum Theme {
     }
 }
 
+extension View {
+    /// One line, never wraps, never truncates — preview labels are exact.
+    func noWrap() -> some View {
+        lineLimit(1).fixedSize(horizontal: true, vertical: false)
+    }
+}
+
 struct Backdrop: View {
+    var resource = "backdrop"
     var body: some View {
         GeometryReader { g in
-            if let url = Bundle.main.url(forResource: "backdrop", withExtension: "jpg"),
+            if let url = Bundle.main.url(forResource: resource, withExtension: "jpg"),
                let img = UIImage(contentsOfFile: url.path) {
                 Image(uiImage: img).resizable().scaledToFill()
                     .frame(width: g.size.width, height: g.size.height).clipped()
@@ -31,7 +58,7 @@ struct Backdrop: View {
 
 /// Slanted tab like the references.
 struct Parallelogram: Shape {
-    var slant: CGFloat = 10
+    var slant: CGFloat = 6
     func path(in r: CGRect) -> Path {
         var p = Path()
         p.move(to: CGPoint(x: r.minX + slant, y: r.minY))
@@ -45,45 +72,53 @@ struct Parallelogram: Shape {
 /// L1 / R1 chip: flat top, vertical sides, U-rounded bottom, black outline.
 struct ShoulderChip: View {
     let label: String
+    var s: S
     var body: some View {
-        Text(label).font(Theme.font(15, .bold)).foregroundStyle(.black)
-            .frame(width: 38, height: 26)
-            .background(UnevenRoundedRectangle(topLeadingRadius: 2, bottomLeadingRadius: 12,
-                                               bottomTrailingRadius: 12, topTrailingRadius: 2)
-                .fill(Color.white.opacity(0.9)))
-            .overlay(UnevenRoundedRectangle(topLeadingRadius: 2, bottomLeadingRadius: 12,
-                                            bottomTrailingRadius: 12, topTrailingRadius: 2)
-                .stroke(Color.black, lineWidth: 1.5))
+        Text(label).font(s.f(13, .bold)).foregroundStyle(.black).noWrap()
+            .frame(width: s.w(24), height: s.h(18))
+            .background(UnevenRoundedRectangle(topLeadingRadius: s.h(2), bottomLeadingRadius: s.h(7),
+                                               bottomTrailingRadius: s.h(7), topTrailingRadius: s.h(2))
+                .fill(Color.white.opacity(0.95)))
+            .overlay(UnevenRoundedRectangle(topLeadingRadius: s.h(2), bottomLeadingRadius: s.h(7),
+                                            bottomTrailingRadius: s.h(7), topTrailingRadius: s.h(2))
+                .stroke(Color.black, lineWidth: max(1, s.h(1.2))))
     }
 }
 
-/// PlayStation prompt disc. Circle is a clear ring, never black-filled.
+/// PlayStation prompt disc: white disc, dark symbol (preview footer style).
+/// Circle is a clear ring inside the disc, never black-filled.
 struct PromptDisc: View {
     let symbol: String // ✕ ○ △ □
+    var s: S
     var body: some View {
         ZStack {
-            Circle().stroke(Color.white, lineWidth: 1.6).frame(width: 22, height: 22)
-            Text(symbol).font(.system(size: symbol == "○" ? 13 : 12, weight: .bold))
-                .foregroundStyle(.white)
-        }.frame(width: 24, height: 24)
+            Circle().fill(Color.white)
+            if symbol == "○" {
+                Circle().stroke(Theme.darkText, lineWidth: max(1.2, s.h(2)))
+                    .frame(width: s.h(9), height: s.h(9))
+            } else {
+                Text(symbol).font(.system(size: s.h(11), weight: .bold))
+                    .foregroundStyle(Theme.darkText)
+            }
+        }.frame(width: s.h(18), height: s.h(18))
     }
 }
 
 struct FooterPrompt: View {
-    let label: String; let symbol: String; var action: () -> Void = {}
+    let label: String; let symbol: String; var s: S; var action: () -> Void = {}
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                Text(label).font(Theme.font(15)).foregroundStyle(.white)
-                PromptDisc(symbol: symbol)
+            HStack(spacing: s.w(7)) {
+                Text(label).font(s.f(16)).foregroundStyle(.white).noWrap()
+                PromptDisc(symbol: symbol, s: s)
             }
         }.buttonStyle(.plain)
     }
 }
 
-/// Thin-outline toggle (2px at preview scale), pink on / grey off.
+/// Thin-outline toggle, pink on / grey off (preview: 35x18 design).
 struct GTAToggle: View {
-    @Binding var isOn: Bool; var onChange: () -> Void = {}
+    @Binding var isOn: Bool; var s: S; var onChange: () -> Void = {}
     var body: some View {
         Button { isOn.toggle(); onChange() } label: {
             ZStack(alignment: isOn ? .trailing : .leading) {
@@ -91,15 +126,18 @@ struct GTAToggle: View {
                     .overlay(Capsule().stroke(Color.black.opacity(0.55), lineWidth: 1))
                 Circle().fill(Color.white)
                     .overlay(Circle().stroke(Color.black.opacity(0.55), lineWidth: 1))
-                    .frame(width: 16, height: 16).padding(2)
-            }.frame(width: 42, height: 20)
+                    .frame(width: s.h(14), height: s.h(14)).padding(s.h(2))
+            }.frame(width: s.w(35), height: s.h(18))
         }.buttonStyle(.plain)
     }
 }
 
 /// Flat rectangular slider, dark outline, square ends, outlined tick. Never a pill.
+/// Preview width 110 design, bar height 5, tick 4x12.
 struct GTASlider: View {
-    @Binding var value: Double; var range: ClosedRange<Double> = 0...10; var onChange: () -> Void = {}
+    @Binding var value: Double; var s: S
+    var range: ClosedRange<Double> = 0...10; var width: CGFloat = 110
+    var onChange: () -> Void = {}
     var body: some View {
         GeometryReader { g in
             let frac = CGFloat((value - range.lowerBound) / (range.upperBound - range.lowerBound))
@@ -107,16 +145,17 @@ struct GTASlider: View {
                 Rectangle().fill(Color.white.opacity(0.35))
                 Rectangle().fill(Theme.pink).frame(width: g.size.width * frac)
                 Rectangle().stroke(Color.black.opacity(0.6), lineWidth: 1)
-                Rectangle().fill(Color.white).frame(width: 5, height: 14)
+                Rectangle().fill(Color.white).frame(width: max(2, s.w(4)), height: s.h(12))
                     .overlay(Rectangle().stroke(Color.black.opacity(0.6), lineWidth: 1))
-                    .offset(x: g.size.width * frac - 2.5)
-            }.frame(height: 7)
+                    .offset(x: g.size.width * frac - s.w(2))
+            }.frame(height: s.h(5))
+            .frame(maxHeight: .infinity, alignment: .center)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { v in
                 let f = min(max(v.location.x / g.size.width, 0), 1)
                 value = (range.lowerBound + Double(f) * (range.upperBound - range.lowerBound)).rounded()
                 onChange()
             })
-        }.frame(width: 150, height: 14)
+        }.frame(width: s.w(width), height: s.h(18))
     }
 }
