@@ -10,9 +10,9 @@
 # Then: xcodegen generate --spec project.yml --spec project.chiaki.yml
 #
 # Pins: Opus 1.5.2 (same tarball + sha256 as Squirtle Dashboard
-# native/deps/OPUS_VERSION.txt). OpenSSL 3.3.2, sha256 verified against
-# the .sha256 published next to the tarball — hard-pin the hash here
-# after the first green CI run (see CHIAKI.md).
+# native/deps/OPUS_VERSION.txt). OpenSSL 3.3.2, sha256 hard-pinned
+# below from the .sha256 published next to the tarball (that file is
+# hash-only, so `shasum -c` on it fails — verified CI run 2026-12-23).
 # NOT yet run on a Mac: first execution is the CI chiaki workflow.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -26,6 +26,7 @@ mkdir -p "$DEPS/include" "$DEPS/lib" "$BUILD" "$WORK"
 OPUS_VERSION="1.5.2"
 OPUS_SHA256="65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1"
 OPENSSL_VERSION="3.3.2"
+OPENSSL_SHA256="2e8a40b01979afe8be0bbfb3de5dc1c6709fedb46d6c89c10da114ab5fc3d281"
 
 # ---- Opus (static) -------------------------------------------------------
 if [ ! -f "$DEPS/lib/libopus.a" ]; then
@@ -52,9 +53,8 @@ if [ ! -f "$DEPS/lib/libcrypto.a" ]; then
   cd "$WORK"
   if [ ! -f "openssl-$OPENSSL_VERSION.tar.gz" ]; then
     curl -fLO "https://www.openssl.org/source/openssl-$OPENSSL_VERSION.tar.gz"
-    curl -fLO "https://www.openssl.org/source/openssl-$OPENSSL_VERSION.tar.gz.sha256"
   fi
-  shasum -a 256 -c "openssl-$OPENSSL_VERSION.tar.gz.sha256"
+  echo "$OPENSSL_SHA256  openssl-$OPENSSL_VERSION.tar.gz" | shasum -a 256 -c -
   tar xzf "openssl-$OPENSSL_VERSION.tar.gz"
   cd "openssl-$OPENSSL_VERSION"
   case "$PLATFORM" in
