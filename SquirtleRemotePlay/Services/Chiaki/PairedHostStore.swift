@@ -46,12 +46,15 @@ enum PairedHostStore {
         return try? JSONDecoder().decode(PairedHost.self, from: data)
     }
 
-    // PSN account ID (8 bytes, PS5 registration) — Keychain only.
+    // PSN account ID (8 bytes little-endian, PS5 registration) — Keychain only.
+    // v1 stored OAuth IDs big-endian (pairing rejected); those live under
+    // "psn-account-id" and are byte-reversed once on load, then re-saved
+    // under the -le account so no re-login is needed.
     static func savePSNAccountID(_ id: Data) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: "psn-account-id",
+            kSecAttrAccount as String: "psn-account-id-le",
         ]
         SecItemDelete(query as CFDictionary)
         var add = query
@@ -59,11 +62,11 @@ enum PairedHostStore {
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(add as CFDictionary, nil)
     }
-    static func loadPSNAccountID() -> Data? {
+    private static func loadRawPSNAccountID(account: String) -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: "psn-account-id",
+            kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
@@ -71,6 +74,15 @@ enum PairedHostStore {
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
               let data = item as? Data, data.count == 8 else { return nil }
         return data
+    }
+    static func loadPSNAccountID() -> Data? {
+        if let le = loadRawPSNAccountID(account: "psn-account-id-le") { return le }
+        if let oldBE = loadRawPSNAccountID(account: "psn-account-id") {
+            let fixed = Data(oldBE.reversed())
+            savePSNAccountID(fixed)
+            return fixed
+        }
+        return nil
     }
 
     static func delete(consoleID: String) {
