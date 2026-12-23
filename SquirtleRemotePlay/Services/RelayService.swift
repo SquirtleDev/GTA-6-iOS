@@ -10,7 +10,8 @@ import UIKit
 // entering the code actually reaches the host (approval popup).
 // Guest sends a request, host approves/denies, queue max 3, the
 // active guest's controller input is injected into the host session.
-// Video/voice relay is the next phase (WebRTC) — not faked here.
+// Video+audio relay: MediaRelay (P2P UDP, candidates signaled
+// here). Voice chat is not relayed yet.
 
 @MainActor
 final class RelayService: ObservableObject {
@@ -39,6 +40,28 @@ final class RelayService: ObservableObject {
     var onHostLog: ((String) -> Void)?
     /// Guest side: input packets actually published (status pill).
     @Published var guestInputsSent = 0
+    /// Media signaling (candidates / IDR) rides the same MQTT
+    /// clients; MediaRelay installs this handler. Bool = host side.
+    var onMediaSignal: ((RelayMessage, Bool) -> Void)?
+    var relaySessionID: String { sessionID }
+    /// Host's session id, learned from approve/host-hello (guest).
+    private(set) var hostSessionID: String?
+
+    func sendMediaSignal(_ msg: RelayMessage, asHost: Bool) {
+        (asHost ? hostClient : guestClient)?.send(msg)
+    }
+
+    /// Keep the media session matched to the active guest: start
+    /// forwarding when someone is active, stop when nobody is.
+    /// MediaRelay.startHost no-ops for the same guest, so calling
+    /// this after every queue change never disrupts a live path.
+    private func syncHostMedia() {
+        if let active = queue.active, let hostCode {
+            MediaRelay.shared.startHost(code: hostCode, guestID: active.id)
+        } else {
+            MediaRelay.shared.stopHost()
+        }
+    }
 
     private let sessionID = UUID().uuidString
     private var hostCode: String?
@@ -108,6 +131,7 @@ final class RelayService: ObservableObject {
         hostState = .off
         queue = RelayQueue()
         onGuestInput?(.idle)
+        MediaRelay.shared.stopHost()
     }
 
     private func publishHostHello(to: String? = nil) {
@@ -169,6 +193,9 @@ final class RelayService: ObservableObject {
             let promoted = queue.remove(id: msg.from)
             if promoted != nil || queue.active == nil { onGuestInput?(.idle) }
             broadcastPositions()
+            syncHostMedia()
+        case "media-candidates", "idr-request":
+            onMediaSignal?(msg, true)
         case "ping":
             hostClient?.send(RelayMessage(type: "pong", from: sessionID, to: msg.from, ts: msg.ts))
         default: break
@@ -204,6 +231,7 @@ final class RelayService: ObservableObject {
         onHostLog?("guest \(guest.name) approved (position \(pos))")
         sendApprove(to: guest.id, position: pos)
         broadcastPositions()
+        syncHostMedia()
     }
 
     func deny(_ guest: RelayGuest) {
@@ -217,6 +245,7 @@ final class RelayService: ObservableObject {
         _ = queue.remove(id: id)
         onGuestInput?(.idle)
         broadcastPositions()
+        syncHostMedia()
     }
 
     private func sendApprove(to id: String, position: Int) {
@@ -295,6 +324,8 @@ final class RelayService: ObservableObject {
         guestCode = nil
         guestState = .idle
         guestLatencyMs = nil
+        hostSessionID = nil
+        MediaRelay.shared.stopGuest()
     }
 
     private func startGuestTimeout(code: String) {
@@ -323,14 +354,26 @@ final class RelayService: ObservableObject {
         switch msg.type {
         case "approve":
             guestTimeoutTask?.cancel()
+            hostSessionID = msg.from
             guestState = (msg.position ?? 0) == 0 ? .active : .queued(msg.position ?? 1)
             startGuestHeartbeat()
+            if guestState == .active, let guestCode {
+                MediaRelay.shared.startGuest(code: guestCode)
+            } else {
+                MediaRelay.shared.stopGuest()
+            }
+        case "host-hello":
+            hostSessionID = msg.from
+        case "media-candidates":
+            onMediaSignal?(msg, false)
         case "deny":
             guestTimeoutTask?.cancel()
             guestHeartbeatTask?.cancel(); guestHeartbeatTask = nil
             guestState = .denied
+            MediaRelay.shared.stopGuest()
         case "bye":
             if guestState == .active || guestState == .requesting { guestState = .noHost }
+            MediaRelay.shared.stopGuest()
         case "pong":
             guestLatencyMs = Int((Date().timeIntervalSince1970 - msg.ts) * 1000)
         default: break
