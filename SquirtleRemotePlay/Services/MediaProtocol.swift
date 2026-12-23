@@ -48,6 +48,12 @@ enum MediaPacket {
     static let audio: UInt8 = 3
     static let ack: UInt8 = 4
     static let idrRequest: UInt8 = 5
+    static let fec: UInt8 = 6
+    /// FEC group: 1 XOR parity packet per 8 data fragments
+    /// (~12.5% overhead, recovers any single loss per group —
+    /// a lost fragment otherwise kills the whole frame, and a
+    /// lost keyframe fragment left the guest black).
+    static let fecGroupSize = 8
     /// Fragment payload size: stays under typical 1280+ path MTU with
     /// IP/UDP + ChaChaPoly overhead (28 B) + TURN indication wrap.
     static let fragmentPayload = 1000
@@ -66,12 +72,19 @@ enum MediaPacket {
 
     /// Split one Annex-B access unit into video datagrams.
     static func fragmentVideo(au: Data, codec: Int, keyframe: Bool,
-                              frameID: UInt32, ptsMs: UInt32) -> [Data] {
+                              frameID: UInt32, ptsMs: UInt32,
+                              fecEnabled: Bool = false) -> [Data] {
         let count = max(1, (au.count + fragmentPayload - 1) / fragmentPayload)
         var out: [Data] = []
-        out.reserveCapacity(count)
+        out.reserveCapacity(count + (fecEnabled ? count / fecGroupSize + 1 : 0))
+        func payload(_ i: Int) -> Data {
+            let start = au.startIndex + i * fragmentPayload
+            let end = min(au.endIndex, start + fragmentPayload)
+            return end > start ? au[start..<end] : Data()
+        }
         for i in 0..<count {
             var d = Data()
+            d.reserveCapacity(15 + fragmentPayload)
             d.append(video)
             d.append(UInt8(clamping: codec))
             d.append(keyframe ? 1 : 0)
@@ -79,12 +92,74 @@ enum MediaPacket {
             d.appendBE(UInt16(i))
             d.appendBE(UInt16(count))
             d.appendBE(ptsMs)
-            let start = i * fragmentPayload
-            let end = min(au.count, start + fragmentPayload)
-            if end > start { d.append(au[start..<end]) }
+            d.append(payload(i))
             out.append(d)
+            // Parity right after its group completes (or frame ends).
+            if fecEnabled, (i + 1) % fecGroupSize == 0 || i == count - 1 {
+                let groupStart = i - (i % fecGroupSize)
+                let groupCount = i - groupStart + 1
+                if groupCount > 1 {
+                    out.append(fecPacket(
+                        au: au, codec: codec, keyframe: keyframe,
+                        frameID: frameID, ptsMs: ptsMs, totalCount: count,
+                        groupIndex: groupStart / fecGroupSize,
+                        groupStart: groupStart, groupCount: groupCount,
+                        payload: payload))
+                }
+            }
         }
         return out
+    }
+
+    struct FECPacket: Equatable {
+        var codec: Int; var keyframe: Bool; var frameID: UInt32
+        var groupIndex: Int; var totalCount: Int; var groupCount: Int
+        var ptsMs: UInt32; var lengths: [Int]; var parity: Data
+    }
+
+    private static func fecPacket(au: Data, codec: Int, keyframe: Bool,
+                                  frameID: UInt32, ptsMs: UInt32,
+                                  totalCount: Int, groupIndex: Int,
+                                  groupStart: Int, groupCount: Int,
+                                  payload: (Int) -> Data) -> Data {
+        let payloads = (0..<groupCount).map { payload(groupStart + $0) }
+        let maxLen = payloads.map(\.count).max() ?? 0
+        var parity = [UInt8](repeating: 0, count: maxLen)
+        for p in payloads {
+            p.withUnsafeBytes { raw in
+                let b = raw.bindMemory(to: UInt8.self)
+                for j in 0..<b.count { parity[j] ^= b[j] }
+            }
+        }
+        var d = Data()
+        d.reserveCapacity(16 + groupCount * 2 + maxLen)
+        d.append(fec)
+        d.append(UInt8(clamping: codec))
+        d.append(keyframe ? 1 : 0)
+        d.appendBE(frameID)
+        d.appendBE(UInt16(groupIndex))
+        d.appendBE(UInt16(totalCount))
+        d.append(UInt8(groupCount))
+        d.appendBE(ptsMs)
+        for p in payloads { d.appendBE(UInt16(p.count)) }
+        d.append(contentsOf: parity)
+        return d
+    }
+
+    static func parseFEC(_ d: Data) -> FECPacket? {
+        guard d.count >= 16, d[d.startIndex] == fec else { return nil }
+        let b = [UInt8](d.prefix(16))
+        let groupCount = Int(b[11])
+        guard groupCount > 1, groupCount <= fecGroupSize,
+              d.count >= 16 + groupCount * 2 else { return nil }
+        let header = [UInt8](d.prefix(16 + groupCount * 2))
+        let lengths = (0..<groupCount).map { readBE16(header, 16 + $0 * 2) }.map(Int.init)
+        return FECPacket(
+            codec: Int(b[1]), keyframe: b[2] & 1 != 0,
+            frameID: readBE32(b, 3), groupIndex: Int(readBE16(b, 7)),
+            totalCount: Int(readBE16(b, 9)), groupCount: groupCount,
+            ptsMs: readBE32(b, 12), lengths: lengths,
+            parity: Data(d.dropFirst(16 + groupCount * 2)))
     }
 
     struct VideoFragment: Equatable {
@@ -124,21 +199,23 @@ enum MediaPacket {
     /// Keyframe detection in an Annex-B AU: H.264 IDR (type 5) or
     /// HEVC IDR/CRA (types 19/20/21).
     static func isKeyframe(annexB: Data, codec: Int) -> Bool {
-        let b = [UInt8](annexB)
-        var i = 0
-        while i + 3 < b.count {
-            if b[i] == 0, b[i + 1] == 0, b[i + 2] == 1 {
-                let nal = b[i + 3]
-                if codec == 0 {
-                    if nal & 0x1f == 5 { return true }
-                } else {
-                    let t = (nal >> 1) & 0x3f
-                    if t == 19 || t == 20 || t == 21 { return true }
-                }
-                i += 4
-            } else { i += 1 }
+        annexB.withUnsafeBytes { raw in
+            let b = raw.bindMemory(to: UInt8.self)
+            var i = 0
+            while i + 3 < b.count {
+                if b[i] == 0, b[i + 1] == 0, b[i + 2] == 1 {
+                    let nal = b[i + 3]
+                    if codec == 0 {
+                        if nal & 0x1f == 5 { return true }
+                    } else {
+                        let t = (nal >> 1) & 0x3f
+                        if t == 19 || t == 20 || t == 21 { return true }
+                    }
+                    i += 4
+                } else { i += 1 }
+            }
+            return false
         }
-        return false
     }
 
     /// PCM16 interleaved -> mono, decimated toward <=24 kHz when the
@@ -197,9 +274,14 @@ final class AUReassembler {
     private struct Partial {
         var codec: Int; var keyframe: Bool; var count: Int
         var parts: [Int: Data] = [:]; var firstSeen: Double
+        var parity: [Int: MediaPacket.FECPacket] = [:]  // groupIndex -> packet
         var complete: Bool { parts.count == count }
         var assembled: Data { (0..<count).reduce(into: Data()) { $0.append(parts[$1] ?? Data()) } }
     }
+    /// Jitter buffer: wait longer for late/reordered fragments
+    /// before skipping the head frame (guest setting, default on).
+    var jitterBuffer = true
+    private var headWait: Double { jitterBuffer ? 0.35 : 0.12 }
     private var partials: [UInt32: Partial] = [:]
     private var nextExpected: UInt32?     // next frameID to release
     private var awaitingKeyframe = true
@@ -220,7 +302,42 @@ final class AUReassembler {
                                                count: f.count, firstSeen: now)
         if p.count == f.count, f.index < f.count { p.parts[f.index] = f.payload }
         partials[f.frameID] = p
+        recover(frameID: f.frameID)
         return drain(now: now)
+    }
+
+    /// Feed one FEC parity packet; reconstructs a single missing
+    /// fragment in its group when possible.
+    func feedFEC(_ f: MediaPacket.FECPacket, now: Double) -> [Frame] {
+        if nextExpected == nil { nextExpected = f.frameID }
+        if let next = nextExpected, f.frameID < next { return [] }
+        var p = partials[f.frameID] ?? Partial(codec: f.codec, keyframe: f.keyframe,
+                                               count: f.totalCount, firstSeen: now)
+        if p.count == f.totalCount { p.parity[f.groupIndex] = f }
+        partials[f.frameID] = p
+        recover(frameID: f.frameID)
+        return drain(now: now)
+    }
+
+    private func recover(frameID: UInt32) {
+        guard var p = partials[frameID], !p.complete else { return }
+        for (group, packet) in p.parity {
+            let start = group * MediaPacket.fecGroupSize
+            let indices = (0..<packet.groupCount).map { start + $0 }
+                .filter { $0 < p.count }
+            let missing = indices.filter { p.parts[$0] == nil }
+            guard missing.count == 1, let miss = missing.first else { continue }
+            var recovered = [UInt8](packet.parity)
+            for index in indices where index != miss {
+                p.parts[index]?.withUnsafeBytes { raw in
+                    let b = raw.bindMemory(to: UInt8.self)
+                    for j in 0..<min(b.count, recovered.count) { recovered[j] ^= b[j] }
+                }
+            }
+            let length = packet.lengths[miss - start]
+            p.parts[miss] = Data(recovered.prefix(length))
+        }
+        partials[frameID] = p
     }
 
     /// Periodic tick: expire stale partials so a lost fragment can't
@@ -248,7 +365,7 @@ final class AUReassembler {
             // is complete and the head is stale (>120 ms), or if the
             // buffer is growing unboundedly behind it.
             let laterComplete = partials.contains { $0.key > next && $0.value.complete }
-            let headStale = partials[next].map { now - $0.firstSeen > 0.12 } ?? laterComplete
+            let headStale = partials[next].map { now - $0.firstSeen > headWait } ?? laterComplete
             if laterComplete, headStale || partials.count > 24 {
                 partials[next] = nil
                 framesDropped += 1
