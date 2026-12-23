@@ -312,7 +312,7 @@ struct ContentView: View {
     private var rowCount: Int {
         switch tab {
         case .guest: return 8
-        case .video: return 8
+        case .video: return 11
         case .controller: return 7
         case .audio: return 5
         case .controls: return 9
@@ -359,8 +359,9 @@ struct ContentView: View {
         case .video:
             store.s.quality = d.quality; store.s.codec = d.codec; store.s.upscale = d.upscale
             store.s.frameGen = d.frameGen; store.s.hdr = d.hdr
-            store.s.statsOverlay = d.statsOverlay
+            store.s.statsOverlay = d.statsOverlay; store.s.streamLog = d.streamLog
             store.s.inputDelayCompensation = d.inputDelayCompensation; store.s.aspect = d.aspect
+            store.s.jitterBuffer = d.jitterBuffer; store.s.fec = d.fec; store.s.qosMarking = d.qosMarking
         case .audio:
             store.s.voiceChat = d.voiceChat; store.s.gameVolume = d.gameVolume
             store.micEnabled = true; store.s.micVolume = d.micVolume
