@@ -18,7 +18,6 @@ struct StreamView: View {
     @State private var touchAutoVisible = true
     @State private var lastTouchAt = Date()
     @State private var touch = ControllerState.idle
-    @State private var stickTapStart: [String: Date] = [:]
     @State private var pressed: Set<UInt32> = []
     @State private var pressedPills: Set<String> = []
     @State private var activeSticks: Set<String> = []
@@ -46,7 +45,23 @@ struct StreamView: View {
                     Color.clear.contentShape(Rectangle())
                         .onTapGesture { touchActivity() }
                 }
-                if touchShown { touchOverlay(g, s) }
+                if touchShown {
+                    // Visuals only — ALL touch handling is the UIKit
+                    // tracker below. SwiftUI DragGestures on the buttons
+                    // proved unreliable on device (joystick worked,
+                    // buttons dead even with contentShape), so no
+                    // SwiftUI gesture is trusted with gameplay input.
+                    touchOverlay(g, s).allowsHitTesting(false)
+                    TouchTrackerView(config: TouchTrackerConfig(
+                        dpadCenter: store.s.dpadCenter, faceCenter: store.s.faceCenter,
+                        leftStickCenter: store.s.leftStickCenter,
+                        rightStickCenter: store.s.rightStickCenter,
+                        buttonScale: scale, xbox: xbox)) { state, bits, pills, sticks in
+                        touch = state; pressed = bits
+                        pressedPills = pills; activeSticks = sticks
+                        touchActivity(); send()
+                    }
+                }
                 VStack {
                     HStack {
                         Button { stop(); dismiss() } label: {
@@ -106,7 +121,14 @@ struct StreamView: View {
         .task { await connect() }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
             if store.s.touchVisibility == .autoHide,
+               pressed.isEmpty, pressedPills.isEmpty, activeSticks.isEmpty,
                Date().timeIntervalSince(lastTouchAt) > 5 { touchAutoVisible = false }
+        }
+        .onChange(of: showTouch) { _, shown in
+            if !shown {
+                touch = .idle; pressed = []; pressedPills = []; activeSticks = []
+                send()
+            }
         }
         .onDisappear { stop() }
     }
@@ -179,11 +201,6 @@ struct StreamView: View {
     // buttonOpacity/10 opacity, PS/Xbox labels from control type.
     private func send() { sharedChiakiBridge.setTouchState(touch) }
 
-    private func press(_ bit: ChiakiButton, _ down: Bool) {
-        if down { touch.buttons |= bit.rawValue; pressed.insert(bit.rawValue) }
-        else { touch.buttons &= ~bit.rawValue; pressed.remove(bit.rawValue) }
-        send()
-    }
     private func isPressed(_ bit: ChiakiButton) -> Bool { pressed.contains(bit.rawValue) }
 
     private func touchOverlay(_ g: GeometryProxy, _ s: S) -> some View {
@@ -206,7 +223,7 @@ struct StreamView: View {
     private func triggers(_ s: S) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: s.w(18)) {
-                triggerPill(xbox ? "LT" : "L2", s) { down in touch.l2 = down ? 255 : 0; send() }
+                triggerPill(xbox ? "LT" : "L2", s)
                 pill(xbox ? "LB" : "L1", .l1, s)
                 Spacer()
                 pill(xbox ? "VIEW" : "CREATE", .share, s)
@@ -214,15 +231,15 @@ struct StreamView: View {
                 pill(xbox ? "MENU" : "OPTIONS", .options, s)
                 Spacer()
                 pill(xbox ? "RB" : "R1", .r1, s)
-                triggerPill(xbox ? "RT" : "R2", s) { down in touch.r2 = down ? 255 : 0; send() }
+                triggerPill(xbox ? "RT" : "R2", s)
             }.padding(.horizontal, s.w(40)).padding(.top, s.h(108))
             Spacer().allowsHitTesting(false)
         }
     }
     private func pill(_ t: String, _ bit: ChiakiButton, _ s: S) -> some View {
-        triggerPill(t, s) { down in press(bit, down) }
+        triggerPill(t, s)
     }
-    private func triggerPill(_ t: String, _ s: S, _ action: @escaping (Bool) -> Void) -> some View {
+    private func triggerPill(_ t: String, _ s: S) -> some View {
         let down = pressedPills.contains(t)
         return Text(t).font(s.hf(17)).foregroundStyle(down ? .black : .white).noWrap()
             .padding(.horizontal, s.w(22)).frame(height: s.h(30))
@@ -230,12 +247,7 @@ struct StreamView: View {
             .overlay(Capsule().stroke(Color.white.opacity(down ? 1 : 0.8), lineWidth: down ? 2.5 : 1.5))
             .scaleEffect(down ? 0.92 : 1)
             .opacity(down ? 1 : opacity)
-            // contentShape: without it only the text glyph is tappable
-            // (the stick worked only because it had one) — buttons were dead.
-            .contentShape(Capsule())
-            .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { _ in touchActivity(); pressedPills.insert(t); action(true) }
-                .onEnded { _ in pressedPills.remove(t); action(false) })
+            .contentShape(Capsule()) // visual only; TouchTrackerView owns touches
     }
 
     private func roundButton(_ label: String, _ bit: ChiakiButton, _ s: S,
@@ -248,9 +260,6 @@ struct StreamView: View {
             .overlay(Circle().stroke(Color.white.opacity(down ? 1 : 0.8), lineWidth: down ? 2.5 : 1.5))
             .scaleEffect(down ? 0.9 : 1)
             .contentShape(Circle())
-            .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { _ in touchActivity(); press(bit, true) }
-                .onEnded { _ in press(bit, false) })
     }
 
     private func dpad(_ s: S) -> some View {
@@ -275,9 +284,6 @@ struct StreamView: View {
                         .background(Circle().fill(isPressed(bits[i]) ? Theme.pink : Color.clear))
                         .contentShape(Rectangle())
                         .offset(x: CGFloat(sin(a)) * s.h(54), y: CGFloat(-cos(a)) * s.h(54))
-                        .gesture(DragGesture(minimumDistance: 0)
-                            .onChanged { _ in touchActivity(); press(bits[i], true) }
-                            .onEnded { _ in press(bits[i], false) })
                 }
             }.frame(width: s.h(176), height: s.h(176)).scaleEffect(scale).opacity(opacity))
         }
@@ -316,31 +322,6 @@ struct StreamView: View {
             Text(label).font(s.hf(17)).foregroundStyle(.white).noWrap()
         }.scaleEffect(scale).opacity(opacity)
         .contentShape(Circle())
-        .gesture(DragGesture(minimumDistance: 0)
-            .onChanged { v in
-                touchActivity(); activeSticks.insert(label)
-                if stickTapStart[label] == nil { stickTapStart[label] = Date() }
-                let r = s.h(56) * scale
-                let x = Int16(clamping: Int(max(-1, min(1, v.translation.width / r)) * 32767))
-                let y = Int16(clamping: Int(max(-1, min(1, v.translation.height / r)) * 32767))
-                if left { touch.leftX = x; touch.leftY = y }
-                else { touch.rightX = x; touch.rightY = y }
-                send()
-            }.onEnded { v in
-                activeSticks.remove(label)
-                let started = stickTapStart[label] ?? Date()
-                stickTapStart[label] = nil
-                if left { touch.leftX = 0; touch.leftY = 0 }
-                else { touch.rightX = 0; touch.rightY = 0 }
-                send()
-                // Quick tap with no drag = stick click (L3/R3).
-                if Date().timeIntervalSince(started) < 0.3,
-                   abs(v.translation.width) < 6, abs(v.translation.height) < 6 {
-                    let bit: ChiakiButton = left ? .l3 : .r3
-                    press(bit, true)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { press(bit, false) }
-                }
-            })
     }
 
     private func psButton(_ g: GeometryProxy, _ s: S) -> some View {
@@ -361,9 +342,6 @@ struct StreamView: View {
         .opacity(isPressed(.ps) ? 1 : opacity)
         .contentShape(Circle())
         .position(x: g.size.width / 2, y: g.size.height * 0.78)
-        .gesture(DragGesture(minimumDistance: 0)
-            .onChanged { _ in touchActivity(); press(.ps, true) }
-            .onEnded { _ in press(.ps, false) })
     }
 }
 
@@ -399,5 +377,286 @@ final class StreamHostView: UIView {
         layer.contentsScale = window?.screen.scale ?? UIScreen.main.scale
         CATransaction.commit()
         #endif
+    }
+}
+
+// MARK: - UIKit multi-touch tracker (owns ALL gameplay touches)
+//
+// Why UIKit: on device the SwiftUI DragGesture buttons stayed dead
+// (only the joystick registered) even after contentShape fixes —
+// hit-testing through positioned/scaled/offset groups + the top bar
+// VStack + UIViewRepresentable stream layer was not trustworthy.
+// This single full-screen UIView sits above the (hit-test-disabled)
+// visual overlay and below the top bar, receives every touch
+// directly, and maps locations to control regions computed from the
+// EXACT same layout math as the visuals (normalized centers,
+// 62pt buttons offset 54, 112pt sticks, pills at top 108,
+// PS at 0.78 height, buttonSize/7 scale, S scaling w=W/1170 h=H/658).
+// Multi-touch is native: stick + buttons simultaneously, sliding
+// between buttons reassigns, stick tap = L3/R3 pulse.
+
+struct TouchTrackerConfig: Equatable {
+    var dpadCenter: CGPoint
+    var faceCenter: CGPoint
+    var leftStickCenter: CGPoint
+    var rightStickCenter: CGPoint
+    var buttonScale: CGFloat
+    var xbox: Bool
+}
+
+enum TouchControl: Equatable {
+    case button(UInt32, pill: String?)       // ChiakiButton raw value
+    case trigger(left: Bool, label: String)  // L2/R2 analog pills
+    case stick(left: Bool, label: String)
+}
+
+struct TouchTrackerView: UIViewRepresentable {
+    var config: TouchTrackerConfig
+    var onChange: (ControllerState, Set<UInt32>, Set<String>, Set<String>) -> Void
+
+    func makeUIView(context: Context) -> TouchTrackerUIView {
+        let v = TouchTrackerUIView()
+        v.config = config
+        v.onChange = onChange
+        return v
+    }
+    func updateUIView(_ v: TouchTrackerUIView, context: Context) {
+        v.config = config
+        v.onChange = onChange
+    }
+    static func dismantleUIView(_ v: TouchTrackerUIView, coordinator: ()) {
+        v.shutdown()
+    }
+}
+
+final class TouchTrackerUIView: UIView {
+    var config = TouchTrackerConfig(
+        dpadCenter: CGPoint(x: 0.125, y: 0.44), faceCenter: CGPoint(x: 0.875, y: 0.44),
+        leftStickCenter: CGPoint(x: 0.18, y: 0.735), rightStickCenter: CGPoint(x: 0.74, y: 0.735),
+        buttonScale: 1, xbox: false)
+    var onChange: ((ControllerState, Set<UInt32>, Set<String>, Set<String>) -> Void)?
+
+    private struct Assignment {
+        var control: TouchControl
+        var start: Date
+        var startPoint: CGPoint
+        var current: CGPoint
+        var maxDisplacement: CGFloat = 0
+    }
+    private struct Region {
+        var control: TouchControl
+        var center: CGPoint
+        var radius: CGFloat      // circle radius, or pill half-height
+        var halfWidth: CGFloat?  // non-nil = pill rect
+        var slop: CGFloat
+        /// Lower = better hit; nil = miss.
+        func score(_ p: CGPoint) -> CGFloat? {
+            let dx = abs(p.x - center.x), dy = abs(p.y - center.y)
+            if let hw = halfWidth {
+                guard dx <= hw + slop, dy <= radius + slop else { return nil }
+                return max(dx / max(hw, 1), dy / max(radius, 1))
+            }
+            let d = (dx * dx + dy * dy).squareRoot()
+            guard d <= radius + slop else { return nil }
+            return d / max(radius, 1)
+        }
+    }
+
+    private var assignments: [ObjectIdentifier: Assignment] = [:]
+    private var pulseBits: Set<UInt32> = []
+    private var alive = true
+    private let haptics = UIImpactFeedbackGenerator(style: .light)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isMultipleTouchEnabled = true
+        isUserInteractionEnabled = true
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func shutdown() {
+        alive = false
+        assignments.removeAll()
+        pulseBits.removeAll()
+    }
+
+    // Regions mirror the visual overlay geometry exactly.
+    private func regions() -> [Region] {
+        let W = bounds.width, H = bounds.height
+        guard W > 0, H > 0 else { return [] }
+        let x = W / 1170, y = H / 658          // S.w / S.h factors
+        let sc = config.buttonScale
+        var out: [Region] = []
+
+        func group(_ c: CGPoint, _ bits: [ChiakiButton], radius: CGFloat, slop: CGFloat) {
+            for (i, bit) in bits.enumerated() {
+                let a = Double(i) * .pi / 2    // up, right, down, left
+                out.append(Region(
+                    control: .button(bit.rawValue, pill: nil),
+                    center: CGPoint(x: c.x * W + CGFloat(sin(a)) * 54 * y * sc,
+                                    y: c.y * H - CGFloat(cos(a)) * 54 * y * sc),
+                    radius: radius * y * sc, halfWidth: nil, slop: slop))
+            }
+        }
+        group(config.dpadCenter, [.dpadUp, .dpadRight, .dpadDown, .dpadLeft],
+              radius: config.xbox ? 26 : 31, slop: 12)
+        group(config.faceCenter, [.triangle, .circle, .cross, .square],
+              radius: 31, slop: 10)
+        out.append(Region(control: .stick(left: true, label: config.xbox ? "LS" : "L3"),
+                          center: CGPoint(x: config.leftStickCenter.x * W,
+                                          y: config.leftStickCenter.y * H),
+                          radius: 56 * y * sc, halfWidth: nil, slop: 16))
+        out.append(Region(control: .stick(left: false, label: config.xbox ? "RS" : "R3"),
+                          center: CGPoint(x: config.rightStickCenter.x * W,
+                                          y: config.rightStickCenter.y * H),
+                          radius: 56 * y * sc, halfWidth: nil, slop: 16))
+        // PS button: 62pt, NOT buttonSize-scaled (matches visual).
+        out.append(Region(control: .button(ChiakiButton.ps.rawValue, pill: nil),
+                          center: CGPoint(x: W / 2, y: H * 0.78),
+                          radius: 31 * y, halfWidth: nil, slop: 10))
+
+        // Trigger pills row: padding s.w(40), top s.h(108), height
+        // s.h(30), spacing s.w(18), label + s.w(22) padding per side.
+        let pillY = 123 * y, pillHalfH = 15 * y, spacing = 18 * x
+        func pillWidth(_ label: String) -> CGFloat {
+            var font = UIFont.systemFont(ofSize: 17 * y, weight: .semibold)
+            if let d = font.fontDescriptor.withSymbolicTraits(.traitCondensed) {
+                font = UIFont(descriptor: d, size: 17 * y)
+            }
+            return (label as NSString).size(withAttributes: [.font: font]).width + 44 * x
+        }
+        func pill(_ control: TouchControl, _ label: String, centerX: CGFloat) {
+            out.append(Region(control: control, center: CGPoint(x: centerX, y: pillY),
+                              radius: pillHalfH, halfWidth: pillWidth(label) / 2, slop: 8))
+        }
+        let l2 = config.xbox ? "LT" : "L2", l1 = config.xbox ? "LB" : "L1"
+        let create = config.xbox ? "VIEW" : "CREATE"
+        let pad = config.xbox ? "SHARE" : "TOUCHPAD"
+        let options = config.xbox ? "MENU" : "OPTIONS"
+        let r1 = config.xbox ? "RB" : "R1", r2 = config.xbox ? "RT" : "R2"
+        var cx = 40 * x + pillWidth(l2) / 2
+        pill(.trigger(left: true, label: l2), l2, centerX: cx)
+        cx += pillWidth(l2) / 2 + spacing + pillWidth(l1) / 2
+        pill(.button(ChiakiButton.l1.rawValue, pill: l1), l1, centerX: cx)
+        cx = W - 40 * x - pillWidth(r2) / 2
+        pill(.trigger(left: false, label: r2), r2, centerX: cx)
+        cx -= pillWidth(r2) / 2 + spacing + pillWidth(r1) / 2
+        pill(.button(ChiakiButton.r1.rawValue, pill: r1), r1, centerX: cx)
+        let centerTotal = pillWidth(create) + pillWidth(pad) + pillWidth(options) + 2 * spacing
+        cx = (W - centerTotal) / 2 + pillWidth(create) / 2
+        pill(.button(ChiakiButton.share.rawValue, pill: create), create, centerX: cx)
+        cx += pillWidth(create) / 2 + spacing + pillWidth(pad) / 2
+        pill(.button(ChiakiButton.touchpad.rawValue, pill: pad), pad, centerX: cx)
+        cx += pillWidth(pad) / 2 + spacing + pillWidth(options) / 2
+        pill(.button(ChiakiButton.options.rawValue, pill: options), options, centerX: cx)
+        return out
+    }
+
+    private func hit(_ p: CGPoint) -> TouchControl? {
+        var best: (TouchControl, CGFloat)?
+        for r in regions() {
+            if let s = r.score(p), best == nil || s < best!.1 { best = (r.control, s) }
+        }
+        return best?.0
+    }
+
+    private func recompute() {
+        guard alive else { return }
+        var state = ControllerState.idle
+        var bits: Set<UInt32> = pulseBits
+        var pills: Set<String> = []
+        var sticks: Set<String> = []
+        let y = bounds.height / 658
+        for a in assignments.values {
+            switch a.control {
+            case .button(let bit, let pill):
+                bits.insert(bit)
+                if let pill { pills.insert(pill) }
+            case .trigger(let left, let label):
+                if left { state.l2 = 255 } else { state.r2 = 255 }
+                pills.insert(label)
+            case .stick(let left, let label):
+                sticks.insert(label)
+                let c = left ? config.leftStickCenter : config.rightStickCenter
+                let center = CGPoint(x: c.x * bounds.width, y: c.y * bounds.height)
+                let r = max(56 * y * config.buttonScale, 1)
+                let vx = Int16(clamping: Int(max(-1, min(1, (a.current.x - center.x) / r)) * 32767))
+                let vy = Int16(clamping: Int(max(-1, min(1, (a.current.y - center.y) / r)) * 32767))
+                if left { state.leftX = vx; state.leftY = vy }
+                else { state.rightX = vx; state.rightY = vy }
+            }
+        }
+        state.buttons = bits.reduce(0, |)
+        onChange?(state, bits, pills, sticks)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in touches {
+            let p = t.location(in: self)
+            guard let control = hit(p) else { continue }
+            assignments[ObjectIdentifier(t)] = Assignment(
+                control: control, start: Date(), startPoint: p, current: p)
+            if case .stick = control {} else { haptics.impactOccurred() }
+        }
+        recompute()
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in touches {
+            let id = ObjectIdentifier(t)
+            guard var a = assignments[id] else {
+                // Finger slid in from empty space onto a control: grab it.
+                let p = t.location(in: self)
+                if let control = hit(p) {
+                    assignments[id] = Assignment(control: control, start: Date(),
+                                                 startPoint: p, current: p)
+                    if case .stick = control {} else { haptics.impactOccurred() }
+                }
+                continue
+            }
+            a.current = t.location(in: self)
+            a.maxDisplacement = max(a.maxDisplacement,
+                hypot(a.current.x - a.startPoint.x, a.current.y - a.startPoint.y))
+            // Sliding across buttons/triggers switches the held control;
+            // sticks stay captured until the finger lifts.
+            if case .stick = a.control {} else if let control = hit(a.current),
+                      control != a.control {
+                if case .stick = control {} else {
+                    a.control = control
+                    haptics.impactOccurred()
+                }
+            }
+            assignments[id] = a
+        }
+        recompute()
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        finish(touches, cancelled: false)
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        finish(touches, cancelled: true)
+    }
+
+    private func finish(_ touches: Set<UITouch>, cancelled: Bool) {
+        for t in touches {
+            let id = ObjectIdentifier(t)
+            guard let a = assignments.removeValue(forKey: id) else { continue }
+            // Quick stick tap with no drag = stick click (L3/R3).
+            if !cancelled, case .stick(let left, _) = a.control,
+               Date().timeIntervalSince(a.start) < 0.3, a.maxDisplacement < 6 {
+                let bit = (left ? ChiakiButton.l3 : ChiakiButton.r3).rawValue
+                pulseBits.insert(bit)
+                haptics.impactOccurred()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                    guard let self, self.alive else { return }
+                    self.pulseBits.remove(bit)
+                    self.recompute()
+                }
+            }
+        }
+        recompute()
     }
 }
