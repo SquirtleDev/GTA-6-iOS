@@ -25,6 +25,8 @@ final class RelayService: ObservableObject {
     @Published var guestState: GuestState = .idle
     @Published var queue = RelayQueue()
     @Published var guestLatencyMs: Int?
+    /// Fastest broker to answer the race (first SUBACK), for status.
+    @Published var fastestBroker: String?
     /// First guest awaiting the host's decision (drives approval popup).
     var pendingGuest: RelayGuest? { queue.pending.first }
 
@@ -59,10 +61,19 @@ final class RelayService: ObservableObject {
         hostState = .connecting
         let client = MQTTClient(code: code, sessionID: sessionID + "-h")
         hostClient = client
-        client.onConnected = { [weak self] in
+        client.onConnected = { [weak self] broker in
             Task { @MainActor in
                 guard let self, self.hostCode == code else { return }
+                self.fastestBroker = broker
                 self.hostState = .listening
+                self.publishHostHello()
+            }
+        }
+        client.onBrokerJoined = { [weak self] in
+            // A slower broker just hooked up: re-announce so a guest
+            // whose fastest broker differs still hears the host.
+            Task { @MainActor in
+                guard let self, self.hostCode == code else { return }
                 self.publishHostHello()
             }
         }
@@ -102,6 +113,9 @@ final class RelayService: ObservableObject {
             let guest = RelayGuest(id: msg.from, name: msg.name ?? "Guest")
             if queue.request(guest) {
                 MenuSounds.shared.play(.popupYes)
+            } else if queue.isPending(id: msg.from) {
+                // Already awaiting decision (broker race / retry copy):
+                // keep waiting, do NOT deny as queue-full.
             } else if let pos = queue.position(of: msg.from) {
                 sendApprove(to: msg.from, position: pos)   // re-request: resend state
             } else {
@@ -201,14 +215,25 @@ final class RelayService: ObservableObject {
         guestState = .connecting
         let client = MQTTClient(code: code, sessionID: sessionID + "-g")
         guestClient = client
-        client.onConnected = { [weak self] in
+        client.onConnected = { [weak self] broker in
             Task { @MainActor in
                 guard let self, self.guestCode == code else { return }
+                self.fastestBroker = broker
                 self.guestState = .requesting
                 self.guestRequestSentAt = Date()
                 client.send(RelayMessage(type: "guest-request", from: self.sessionID,
                                          name: UIDevice.current.name))
                 self.startGuestTimeout(code: code)
+            }
+        }
+        client.onBrokerJoined = { [weak self] in
+            // A slower broker just hooked up: re-send the request on
+            // it too, in case the host's fastest broker differs.
+            Task { @MainActor in
+                guard let self, self.guestCode == code,
+                      self.guestState == .requesting else { return }
+                client.send(RelayMessage(type: "guest-request", from: self.sessionID,
+                                         name: UIDevice.current.name))
             }
         }
         client.onMessage = { [weak self] msg in
@@ -334,8 +359,10 @@ final class RelayService: ObservableObject {
     var guestStatusText: String {
         switch guestState {
         case .idle: return "Idle"
-        case .connecting: return "Connecting…"
-        case .requesting: return "Waiting for host…"
+        case .connecting: return "Connecting… (racing brokers)"
+        case .requesting:
+            return fastestBroker.map { "Waiting for host… (via \($0), racing brokers)" }
+                ?? "Waiting for host…"
         case .queued(let p): return "Queued #\(p)"
         case .active: return "Connected — you have control"
         case .denied: return "Host declined"
@@ -357,29 +384,58 @@ final class RelayService: ObservableObject {
     }
 }
 
-// MARK: - MQTT-over-WebSocket client (free public brokers)
+// MARK: - MQTT-over-WebSocket client (free public brokers, raced)
+//
+// All brokers are hooked up simultaneously. Every message is
+// published to every connected broker; whichever delivers first
+// wins and later copies are dropped by message id. This is what
+// makes the request fast: previously brokers were tried one at a
+// time, so a slow/hanging first broker delayed everything, and
+// racing to a single broker per phone would break rendezvous
+// (host and guest could land on different brokers and never meet).
+// The first broker to answer (SUBACK) is reported as the fastest
+// and shown in status; if it drops, the next connected broker is
+// promoted and the dropped one reconnects in the background.
+// Payloads stay ChaChaPoly-encrypted; brokers only see ciphertext.
 
 private final class MQTTClient: NSObject, URLSessionWebSocketDelegate {
-    // Free public brokers, tried in order. No account, no paid VPS.
+    struct Broker { let name: String; let url: String }
+    // Free public brokers, no account, no paid VPS.
     private static let brokers = [
-        "wss://test.mosquitto.org:8081/mqtt",
-        "wss://broker.hivemq.com:8884/mqtt",
-        "wss://broker.emqx.io:8084/mqtt",
+        Broker(name: "Mosquitto", url: "wss://test.mosquitto.org:8081/mqtt"),
+        Broker(name: "HiveMQ", url: "wss://broker.hivemq.com:8884/mqtt"),
+        Broker(name: "EMQX", url: "wss://broker.emqx.io:8084/mqtt"),
     ]
-    var onConnected: (() -> Void)?
+
+    /// Fires once, with the fastest broker's name, when the first
+    /// broker completes subscribe.
+    var onConnected: ((String) -> Void)?
+    /// Fires when a slower broker hooks up after the fastest.
+    var onBrokerJoined: (() -> Void)?
     var onMessage: ((RelayMessage) -> Void)?
     var onFailure: ((String) -> Void)?
+
+    private final class Connection {
+        let broker: Broker
+        var task: URLSessionWebSocketTask?
+        var parser = MQTTCodec.Parser()
+        var connected = false
+        var attempts = 0
+        init(broker: Broker) { self.broker = broker }
+    }
 
     private let topic: String
     private let key: SymmetricKey
     private let clientID: String
-    private var task: URLSessionWebSocketTask?
     private var session: URLSession?
-    private var parser = MQTTCodec.Parser()
-    private var brokerIndex = 0
-    private var connected = false
+    private var connections: [Connection] = []
+    private var primary: Broker?          // fastest to answer
+    private var announced = false
     private var closed = false
     private var pingTimer: Timer?
+    private var pending: [Data] = []      // encrypted payloads pre-connect
+    private var seenIDs: [String] = []    // dedupe, FIFO capped
+    private var seenSet = Set<String>()
     private let queue = DispatchQueue(label: "relay.mqtt")
 
     init(code: String, sessionID: String) {
@@ -390,40 +446,68 @@ private final class MQTTClient: NSObject, URLSessionWebSocketDelegate {
         super.init()
     }
 
-    func connect() { openSocket() }
-
-    private func openSocket() {
-        guard brokerIndex < Self.brokers.count,
-              let url = URL(string: Self.brokers[brokerIndex]) else {
-            onFailure?("Relay unreachable — check internet")
-            return
+    func connect() {
+        queue.async { [weak self] in
+            guard let self, !self.closed else { return }
+            let config = URLSessionConfiguration.default
+            config.waitsForConnectivity = false
+            self.session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+            self.connections = Self.brokers.map { Connection(broker: $0) }
+            for conn in self.connections { self.openSocket(conn) }
+            DispatchQueue.main.async { [weak self] in
+                self?.pingTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { _ in
+                    self?.queue.async {
+                        guard let self else { return }
+                        for conn in self.connections where conn.connected {
+                            self.sendRaw(MQTTCodec.pingreq(), on: conn)
+                        }
+                    }
+                }
+            }
+            // If no broker answers at all, say so instead of hanging.
+            self.queue.asyncAfter(deadline: .now() + 12) { [weak self] in
+                guard let self, !self.closed, !self.announced else { return }
+                self.onFailure?("Relay unreachable — check internet")
+            }
         }
+    }
+
+    private func openSocket(_ conn: Connection) {
+        guard !closed, let url = URL(string: conn.broker.url), let session else { return }
+        conn.parser = MQTTCodec.Parser()
+        conn.connected = false
+        conn.attempts += 1
         var request = URLRequest(url: url)
+        request.timeoutInterval = 10
         request.setValue("mqtt", forHTTPHeaderField: "Sec-WebSocket-Protocol")
-        let config = URLSessionConfiguration.default
-        config.waitsForConnectivity = false
-        session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
-        let task = session!.webSocketTask(with: request)
-        self.task = task
+        let task = session.webSocketTask(with: request)
+        conn.task = task
         task.resume()
-        receiveLoop()
+        receiveLoop(conn, task: task)
     }
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
                     didOpenWithProtocol protocol: String?) {
         queue.async { [weak self] in
-            guard let self else { return }
-            self.sendRaw(MQTTCodec.connect(clientID: self.clientID))
+            guard let self,
+                  let conn = self.connections.first(where: { $0.task === webSocketTask })
+            else { return }
+            self.sendRaw(MQTTCodec.connect(clientID: self.clientID), on: conn)
         }
     }
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
                     didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
-        handleDrop()
+        queue.async { [weak self] in
+            guard let self,
+                  let conn = self.connections.first(where: { $0.task === webSocketTask })
+            else { return }
+            self.handleDrop(conn)
+        }
     }
 
-    private func receiveLoop() {
-        task?.receive { [weak self] result in
+    private func receiveLoop(_ conn: Connection, task: URLSessionWebSocketTask) {
+        task.receive { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let message):
@@ -434,58 +518,92 @@ private final class MQTTClient: NSObject, URLSessionWebSocketDelegate {
                 @unknown default: data = Data()
                 }
                 self.queue.async {
-                    for packet in self.parser.feed(data) { self.handle(packet) }
+                    guard conn.task === task else { return }
+                    for packet in conn.parser.feed(data) { self.handle(packet, on: conn) }
                 }
-                self.receiveLoop()
+                self.receiveLoop(conn, task: task)
             case .failure:
-                self.handleDrop()
+                self.queue.async {
+                    guard conn.task === task else { return }
+                    self.handleDrop(conn)
+                }
             }
         }
     }
 
-    private func handle(_ packet: MQTTCodec.Packet) {
+    private func handle(_ packet: MQTTCodec.Packet, on conn: Connection) {
         switch packet {
         case .connack(let accepted):
-            guard accepted else { handleDrop(); return }
-            sendRaw(MQTTCodec.subscribe(packetID: 1, topic: topic))
+            guard accepted else { handleDrop(conn); return }
+            sendRaw(MQTTCodec.subscribe(packetID: 1, topic: topic), on: conn)
         case .suback:
-            if !connected {
-                connected = true
-                DispatchQueue.main.async { [weak self] in
-                    self?.pingTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { _ in
-                        self?.queue.async { self?.sendRaw(MQTTCodec.pingreq()) }
-                    }
-                }
-                onConnected?()
+            conn.connected = true
+            conn.attempts = 0
+            if primary == nil { primary = conn.broker }   // fastest wins
+            if !announced {
+                announced = true
+                let queued = pending; pending = []
+                for payload in queued { publish(payload) }
+                onConnected?(conn.broker.name)
+            } else {
+                onBrokerJoined?()
             }
         case .publish(_, let payload):
-            if let msg = decrypt(payload) { onMessage?(msg) }
+            guard let msg = decrypt(payload) else { return }
+            let dedupeKey = msg.mid ?? "\(msg.from)|\(msg.type)|\(msg.ts)"
+            guard !seenSet.contains(dedupeKey) else { return }  // slower copy
+            seenSet.insert(dedupeKey)
+            seenIDs.append(dedupeKey)
+            if seenIDs.count > 512 {
+                for old in seenIDs.prefix(256) { seenSet.remove(old) }
+                seenIDs.removeFirst(256)
+            }
+            onMessage?(msg)
         case .pingresp, .other:
             break
         }
     }
 
-    private func handleDrop() {
-        queue.async { [weak self] in
-            guard let self, !self.closed else { return }
-            self.connected = false
-            self.task?.cancel()
-            self.brokerIndex += 1
-            if self.brokerIndex < Self.brokers.count {
-                self.parser = MQTTCodec.Parser()
-                self.openSocket()
-            } else {
-                self.onFailure?("Relay unreachable — check internet")
-            }
+    private func handleDrop(_ conn: Connection) {
+        guard !closed else { return }
+        let wasPrimary = primary?.name == conn.broker.name
+        conn.connected = false
+        conn.task?.cancel()
+        conn.task = nil
+        if wasPrimary {
+            // Promote the next already-connected broker for the session.
+            primary = connections.first(where: { $0.connected })?.broker
+        }
+        // Reconnect this broker in the background with capped backoff
+        // so the race stays fully hooked for the whole session.
+        let delay = min(30.0, 3.0 * pow(2.0, Double(min(conn.attempts, 3))))
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, !self.closed, conn.task == nil else { return }
+            self.openSocket(conn)
         }
     }
 
     func send(_ message: RelayMessage) {
         queue.async { [weak self] in
-            guard let self, self.connected,
-                  let json = try? JSONEncoder().encode(message),
+            guard let self else { return }
+            var msg = message
+            if msg.mid == nil { msg.mid = UUID().uuidString }
+            guard let json = try? JSONEncoder().encode(msg),
                   let sealed = try? ChaChaPoly.seal(json, using: self.key) else { return }
-            self.sendRaw(MQTTCodec.publish(topic: self.topic, payload: sealed.combined))
+            if self.connections.contains(where: { $0.connected }) {
+                self.publish(sealed.combined)
+            } else if self.pending.count < 50 {
+                self.pending.append(sealed.combined)
+            }
+        }
+    }
+
+    /// Publish to every connected broker; first delivery wins at the
+    /// other end, duplicates are dropped by message id.
+    private func publish(_ payload: Data) {
+        let packet = MQTTCodec.publish(topic: topic, payload: payload)
+        for conn in connections where conn.connected {
+            sendRaw(packet, on: conn)
         }
     }
 
@@ -495,19 +613,26 @@ private final class MQTTClient: NSObject, URLSessionWebSocketDelegate {
         return try? JSONDecoder().decode(RelayMessage.self, from: json)
     }
 
-    private func sendRaw(_ data: Data) {
-        task?.send(.data(data)) { [weak self] error in
-            if error != nil { self?.handleDrop() }
+    private func sendRaw(_ data: Data, on conn: Connection) {
+        conn.task?.send(.data(data)) { [weak self] error in
+            if error != nil {
+                self?.queue.async { self?.handleDrop(conn) }
+            }
         }
     }
 
     func disconnect() {
-        closed = true
-        pingTimer?.invalidate()
         queue.async { [weak self] in
-            self?.sendRaw(MQTTCodec.disconnect())
-            self?.task?.cancel(with: .normalClosure, reason: nil)
-            self?.session?.invalidateAndCancel()
+            guard let self, !self.closed else { return }
+            self.closed = true
+            DispatchQueue.main.async { self.pingTimer?.invalidate() }
+            for conn in self.connections {
+                if conn.connected { self.sendRaw(MQTTCodec.disconnect(), on: conn) }
+                conn.task?.cancel(with: .normalClosure, reason: nil)
+                conn.task = nil
+                conn.connected = false
+            }
+            self.session?.invalidateAndCancel()
         }
     }
 }
