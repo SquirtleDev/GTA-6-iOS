@@ -47,7 +47,9 @@ struct PopupView: View {
                         Spacer()
                         prompts(s)
                     }
-                    .padding(.trailing, s.w(24)).padding(.bottom, s.h(20))
+                    .padding(.trailing, s.w(24))
+                    // Code popups: prompts sit above the number pad (preview).
+                    .padding(.bottom, s.h(kind == .pairing || kind == .joinCode ? 252 : 20))
                 }
                 .padding(.leading, s.w(295))
             }
