@@ -150,6 +150,13 @@ bool srp_is_running(void);
 void srp_set_controller(uint32_t buttons, int l2, int r2,
                         int lx, int ly, int rx, int ry);
 
+/* Same, plus a DualSense touchpad finger. touch_active false =
+ * finger up. touch_x/touch_y normalized -1000...1000 (x right,
+ * y down), mapped to chiaki touch coords 0...1920 / 0...1080. */
+void srp_set_controller_touch(uint32_t buttons, int l2, int r2,
+                              int lx, int ly, int rx, int ry,
+                              bool touch_active, int touch_x, int touch_y);
+
 /* Answer a SRP_EV_LOGIN_PIN_REQUEST. Only call in response to that
  * event: chiaki's session thread holds state_mutex through the session
  * request, so calling earlier blocks (same note as jni_chiaki.c). */
