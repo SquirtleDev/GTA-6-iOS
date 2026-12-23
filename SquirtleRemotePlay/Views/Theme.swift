@@ -9,9 +9,19 @@ import SwiftUI
 struct S {
     let x: CGFloat
     let y: CGFloat
-    init(_ size: CGSize) {
+    /// Dynamic Island / notch inset: content scales to the safe width
+    /// and shifts right by this, so left labels are never covered.
+    let safeLeading: CGFloat
+    init(_ size: CGSize, safeLeading: CGFloat = 0) {
         x = size.width / 1170
         y = size.height / 658
+        self.safeLeading = safeLeading
+    }
+    init(_ g: GeometryProxy) {
+        self.init(CGSize(width: g.size.width - g.safeAreaInsets.leading
+                             - g.safeAreaInsets.trailing,
+                         height: g.size.height),
+                  safeLeading: g.safeAreaInsets.leading)
     }
     func w(_ d: CGFloat) -> CGFloat { d * x }
     func h(_ d: CGFloat) -> CGFloat { d * y }
