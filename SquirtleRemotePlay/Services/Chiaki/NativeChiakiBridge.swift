@@ -13,6 +13,10 @@ import Foundation
 
 final class NativeChiakiBridge: ChiakiBridge {
     var onEvent: ((StreamEvent) -> Void)?
+    var onFrameTap: ((Data, Int) -> Void)?
+    var onAudioTap: ((Data, Int, Int) -> Void)?
+    private var audioChannels = 0
+    private var audioRate = 0
 
     /// Decode/display + audio sinks. The stream view attaches
     /// decoder.displayLayer; host-relay passthrough uses onEvent
@@ -202,8 +206,19 @@ final class NativeChiakiBridge: ChiakiBridge {
 
     fileprivate func handleVideo(_ data: Data, codec: Int) -> Bool {
         onEvent?(.videoFrame(data))  // relay passthrough tap
+        onFrameTap?(data, codec)     // guest media forward (raw AU)
         if passthroughVideo { return true }
         return decoder.enqueue(annexB: data, codec: codec)
+    }
+
+    fileprivate func handleAudioHeader(channels: Int, rate: Int) {
+        audioChannels = channels
+        audioRate = rate
+    }
+    fileprivate func handleAudioPCM(_ data: Data) {
+        if audioChannels > 0, audioRate > 0 {
+            onAudioTap?(data, audioChannels, audioRate)
+        }
     }
 }
 
@@ -226,6 +241,7 @@ private let srpVideoCallback: @convention(c) (UnsafePointer<UInt8>?, Int, Int32,
 
 private let srpAudioHeaderCallback: @convention(c) (Int32, Int32, Int32, UnsafeMutableRawPointer?) -> Void = { channels, rate, frameSize, user in
     guard let bridge = bridge(from: user) else { return }
+    bridge.handleAudioHeader(channels: Int(channels), rate: Int(rate))
     bridge.audioPlayer.setHeader(channels: Int(channels), sampleRate: Int(rate))
     bridge.onEvent?(.audioHeader(channels: Int(channels),
                                  sampleRate: Int(rate), frameSize: Int(frameSize)))
@@ -235,6 +251,7 @@ private let srpAudioPCMCallback: @convention(c) (UnsafePointer<UInt8>?, Int, Uns
     guard let buf, len > 0, let bridge = bridge(from: user) else { return }
     let data = Data(bytes: buf, count: len)
     bridge.audioPlayer.enqueuePCM16(data)
+    bridge.handleAudioPCM(data)
     bridge.onEvent?(.audioFrame(data))
 }
 
