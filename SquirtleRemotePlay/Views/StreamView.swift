@@ -19,6 +19,9 @@ struct StreamView: View {
     @State private var lastTouchAt = Date()
     @State private var touch = ControllerState.idle
     @State private var stickTapStart: [String: Date] = [:]
+    @State private var pressed: Set<UInt32> = []
+    @State private var pressedPills: Set<String> = []
+    @State private var activeSticks: Set<String> = []
     @State private var loginPIN = ""
     @State private var needsPIN = false
     @State private var logs: [String] = []
@@ -36,7 +39,7 @@ struct StreamView: View {
             let s = S(g.size)
             ZStack {
                 Color.black.ignoresSafeArea()
-                StreamLayerView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                StreamLayerView(aspect: store.s.aspectName).frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea()
                 if connected && !touchShown && store.s.touchVisibility == .autoHide && showTouch {
                     // Auto-hidden: tap anywhere to bring controls back.
@@ -54,12 +57,13 @@ struct StreamView: View {
                             .background(Capsule().fill(Color.black.opacity(0.55)))
                             .overlay(Capsule().stroke(Color.white.opacity(0.7), lineWidth: 1))
                         }.buttonStyle(.plain)
-                        Spacer()
+                        Spacer().allowsHitTesting(false)
                         if connected {
                             Text("\(store.s.quality) · \(store.s.codecName)").font(s.hf(16))
                                 .foregroundStyle(Theme.pink).noWrap()
                                 .padding(.horizontal, s.w(12)).frame(height: s.h(30))
                                 .background(Capsule().fill(Color.black.opacity(0.55)))
+                                .allowsHitTesting(false)
                         }
                         Button { showTouch.toggle(); touchActivity() } label: {
                             Text(showTouch ? "HIDE TOUCH" : "TOUCH").font(s.hf(16))
@@ -68,7 +72,7 @@ struct StreamView: View {
                                 .background(Capsule().fill(Color.black.opacity(0.55)))
                         }.buttonStyle(.plain)
                     }
-                    Spacer()
+                    Spacer().allowsHitTesting(false)
                     if !connected {
                         VStack(spacing: s.h(10)) {
                             Text(failed ? "STREAM FAILED" : "CONNECTING").font(s.hf(26))
@@ -176,9 +180,11 @@ struct StreamView: View {
     private func send() { sharedChiakiBridge.setTouchState(touch) }
 
     private func press(_ bit: ChiakiButton, _ down: Bool) {
-        if down { touch.buttons |= bit.rawValue } else { touch.buttons &= ~bit.rawValue }
+        if down { touch.buttons |= bit.rawValue; pressed.insert(bit.rawValue) }
+        else { touch.buttons &= ~bit.rawValue; pressed.remove(bit.rawValue) }
         send()
     }
+    private func isPressed(_ bit: ChiakiButton) -> Bool { pressed.contains(bit.rawValue) }
 
     private func touchOverlay(_ g: GeometryProxy, _ s: S) -> some View {
         ZStack {
@@ -210,29 +216,38 @@ struct StreamView: View {
                 pill(xbox ? "RB" : "R1", .r1, s)
                 triggerPill(xbox ? "RT" : "R2", s) { down in touch.r2 = down ? 255 : 0; send() }
             }.padding(.horizontal, s.w(40)).padding(.top, s.h(108))
-            Spacer()
+            Spacer().allowsHitTesting(false)
         }
     }
     private func pill(_ t: String, _ bit: ChiakiButton, _ s: S) -> some View {
         triggerPill(t, s) { down in press(bit, down) }
     }
     private func triggerPill(_ t: String, _ s: S, _ action: @escaping (Bool) -> Void) -> some View {
-        Text(t).font(s.hf(17)).foregroundStyle(.white).noWrap()
+        let down = pressedPills.contains(t)
+        return Text(t).font(s.hf(17)).foregroundStyle(down ? .black : .white).noWrap()
             .padding(.horizontal, s.w(22)).frame(height: s.h(30))
-            .background(Capsule().fill(Color.black.opacity(0.5)))
-            .overlay(Capsule().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
-            .opacity(opacity)
+            .background(Capsule().fill(down ? Theme.pink : Color.black.opacity(0.5)))
+            .overlay(Capsule().stroke(Color.white.opacity(down ? 1 : 0.8), lineWidth: down ? 2.5 : 1.5))
+            .scaleEffect(down ? 0.92 : 1)
+            .opacity(down ? 1 : opacity)
+            // contentShape: without it only the text glyph is tappable
+            // (the stick worked only because it had one) — buttons were dead.
+            .contentShape(Capsule())
             .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { _ in touchActivity(); action(true) }
-                .onEnded { _ in action(false) })
+                .onChanged { _ in touchActivity(); pressedPills.insert(t); action(true) }
+                .onEnded { _ in pressedPills.remove(t); action(false) })
     }
 
     private func roundButton(_ label: String, _ bit: ChiakiButton, _ s: S,
                              fontSize: CGFloat) -> some View {
-        Text(label).font(.system(size: s.h(fontSize), weight: .bold)).foregroundStyle(.white)
+        let down = isPressed(bit)
+        return Text(label).font(.system(size: s.h(fontSize), weight: .bold))
+            .foregroundStyle(down ? .black : .white)
             .frame(width: s.h(62), height: s.h(62))
-            .background(Circle().fill(Color.black.opacity(0.55)))
-            .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
+            .background(Circle().fill(down ? Theme.pink : Color.black.opacity(0.55)))
+            .overlay(Circle().stroke(Color.white.opacity(down ? 1 : 0.8), lineWidth: down ? 2.5 : 1.5))
+            .scaleEffect(down ? 0.9 : 1)
+            .contentShape(Circle())
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { _ in touchActivity(); press(bit, true) }
                 .onEnded { _ in press(bit, false) })
@@ -255,8 +270,9 @@ struct StreamView: View {
                 ForEach(0..<4, id: \.self) { i in
                     let a = Double(i) * .pi / 2
                     Text(arrows[i]).font(.system(size: s.h(20), weight: .bold))
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(isPressed(bits[i]) ? .black : .white.opacity(0.85))
                         .frame(width: s.h(52), height: s.h(52))
+                        .background(Circle().fill(isPressed(bits[i]) ? Theme.pink : Color.clear))
                         .contentShape(Rectangle())
                         .offset(x: CGFloat(sin(a)) * s.h(54), y: CGFloat(-cos(a)) * s.h(54))
                         .gesture(DragGesture(minimumDistance: 0)
@@ -293,7 +309,7 @@ struct StreamView: View {
         return ZStack {
             Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5)
                 .frame(width: s.h(112), height: s.h(112))
-            Circle().fill(Color.black.opacity(0.5)).frame(width: s.h(62), height: s.h(62))
+            Circle().fill(activeSticks.contains(label) ? Theme.pink.opacity(0.85) : Color.black.opacity(0.5)).frame(width: s.h(62), height: s.h(62))
                 .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
                 .offset(x: CGFloat(vx) / 32767 * s.h(25),
                         y: CGFloat(vy) / 32767 * s.h(25))
@@ -302,7 +318,7 @@ struct StreamView: View {
         .contentShape(Circle())
         .gesture(DragGesture(minimumDistance: 0)
             .onChanged { v in
-                touchActivity()
+                touchActivity(); activeSticks.insert(label)
                 if stickTapStart[label] == nil { stickTapStart[label] = Date() }
                 let r = s.h(56) * scale
                 let x = Int16(clamping: Int(max(-1, min(1, v.translation.width / r)) * 32767))
@@ -311,6 +327,7 @@ struct StreamView: View {
                 else { touch.rightX = x; touch.rightY = y }
                 send()
             }.onEnded { v in
+                activeSticks.remove(label)
                 let started = stickTapStart[label] ?? Date()
                 stickTapStart[label] = nil
                 if left { touch.leftX = 0; touch.leftY = 0 }
@@ -337,9 +354,12 @@ struct StreamView: View {
             }
         }
         .frame(width: s.h(62), height: s.h(62))
-        .background(Circle().fill(Color.black.opacity(0.55)))
-        .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
-        .opacity(opacity)
+        .background(Circle().fill(isPressed(.ps) ? Theme.pink : Color.black.opacity(0.55)))
+        .overlay(Circle().stroke(Color.white.opacity(isPressed(.ps) ? 1 : 0.8),
+                                 lineWidth: isPressed(.ps) ? 2.5 : 1.5))
+        .scaleEffect(isPressed(.ps) ? 0.9 : 1)
+        .opacity(isPressed(.ps) ? 1 : opacity)
+        .contentShape(Circle())
         .position(x: g.size.width / 2, y: g.size.height * 0.78)
         .gesture(DragGesture(minimumDistance: 0)
             .onChanged { _ in touchActivity(); press(.ps, true) }
@@ -348,10 +368,14 @@ struct StreamView: View {
 }
 
 struct StreamLayerView: UIViewRepresentable {
-    func makeUIView(context: Context) -> StreamHostView { StreamHostView() }
-    func updateUIView(_ v: StreamHostView, context: Context) { v.attach() }
+    var aspect: String = "16:9"
+    func makeUIView(context: Context) -> StreamHostView {
+        let v = StreamHostView(); v.aspect = aspect; return v
+    }
+    func updateUIView(_ v: StreamHostView, context: Context) { v.aspect = aspect; v.attach() }
 }
 final class StreamHostView: UIView {
+    var aspect: String = "16:9"
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
@@ -369,6 +393,9 @@ final class StreamHostView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.frame = bounds
+        // 16:9 = true picture/black bars, Fill = crop, Stretch = distort
+        layer.videoGravity = aspect == "Fill" ? .resizeAspectFill
+            : aspect == "Stretch" ? .resize : .resizeAspect
         layer.contentsScale = window?.screen.scale ?? UIScreen.main.scale
         CATransaction.commit()
         #endif
