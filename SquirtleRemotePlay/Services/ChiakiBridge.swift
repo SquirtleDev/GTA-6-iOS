@@ -93,7 +93,10 @@ struct VideoProfile: Equatable {
         ]
         guard let v = table[quality] else { return nil }
         width = v.0; height = v.1; fps = v.2; bitrateKbps = v.3
-        codec = (!isPS5 || codecName == "H.264") ? 0 : (hdr ? 2 : 1)  // host codec pick; H.265 PS5-only, HDR needs H.265
+        // HDR is real: it requests the PS5 H.265 HDR stream
+        // (codec 2) even when the Codec row says H.264 — HDR
+        // cannot ride H.264. PS5-only; PS4 stays H.264.
+        codec = !isPS5 ? 0 : hdr ? 2 : (codecName == "H.264" ? 0 : 1)
     }
 }
 
