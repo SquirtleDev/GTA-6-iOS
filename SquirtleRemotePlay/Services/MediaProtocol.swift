@@ -292,6 +292,9 @@ final class AUReassembler {
     func reset() {
         partials = [:]; nextExpected = nil; awaitingKeyframe = true
     }
+    /// Decoder rejected what we released (e.g. no parameter sets):
+    /// drop P-frames and keep asking for a keyframe again.
+    func invalidate() { awaitingKeyframe = true }
 
     /// Feed one fragment; returns AUs ready to decode, in order.
     func feed(_ f: MediaPacket.VideoFragment, now: Double) -> [Frame] {
