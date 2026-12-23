@@ -21,6 +21,12 @@ struct GuestControlView: View {
     @State private var pressedPills: Set<String> = []
     @State private var activeSticks: Set<String> = []
 
+    /// Control only when active AND host granted Control.
+    /// Queued / View permission = queue-watch view-only:
+    /// video+audio live, no touch controls shown or sent.
+    private var canControl: Bool {
+        relay.guestState == .active && relay.guestPermissionGranted == .control
+    }
     private var xbox: Bool { store.s.controlType == .xbox }
     private var scale: CGFloat { CGFloat(store.s.buttonSize) / 7 }
     private var opacity: Double { store.s.buttonOpacity / 10 }
@@ -47,7 +53,10 @@ struct GuestControlView: View {
                 } else {
                     Backdrop()
                 }
-                visuals(g, s).allowsHitTesting(false)
+                if canControl {
+                    visuals(g, s).allowsHitTesting(false)
+                }
+                if canControl {
                 TouchTrackerView(config: TouchTrackerConfig(
                     settings: store.s, buttonScale: scale, xbox: xbox,
                     hiddenIDs: hiddenIDs)) { state, bits, pills, sticks in
@@ -57,6 +66,7 @@ struct GuestControlView: View {
                         blockPS: store.s.blockPSButton,
                         blockOptions: store.s.blockOptionsButton,
                         blockShare: store.s.blockCaptureButton))
+                }
                 }
                 VStack {
                     HStack {
@@ -82,9 +92,14 @@ struct GuestControlView: View {
     /// never overlapping the pill row or controls.
     private func statusPill(_ s: S) -> some View {
         let active = relay.guestState == .active
-        let title = active ? "YOU HAVE CONTROL" : relay.guestStatusText.uppercased()
-        var sub = active ? media.guestVideoState
-                         : "Waiting on the host — controls go live when approved"
+        let title = canControl ? "YOU HAVE CONTROL"
+            : relay.isQueued ? "WATCHING — VIEW ONLY"
+            : active ? "WATCHING — VIEW ONLY"
+            : relay.guestStatusText.uppercased()
+        var sub = media.guestVideoState
+        if store.s.statsOverlay {
+            sub += " · " + media.guestDecoder.statsText
+        }
         if let ms = relay.guestLatencyMs { sub += " · relay \(ms) ms" }
         if active { sub += " · sent \(relay.guestInputsSent)" }
         return VStack(spacing: s.h(2)) {
