@@ -58,7 +58,7 @@ struct PopupView: View {
                                          ? "PSN SIGNED IN ✓ — TAP TO SWITCH"
                                          : "SIGN IN TO PSN (AUTO ACCOUNT ID)")
                                 }
-                                .font(s.hf(19)).foregroundStyle(Theme.ink)
+                                .font(s.hf(19)).foregroundStyle(Color(red: 0.13, green: 0.08, blue: 0.20))
                                 .padding(.horizontal, s.w(18)).frame(height: s.h(46))
                                 .background(Color.white.opacity(0.92))
                             }.buttonStyle(.plain)
