@@ -189,7 +189,7 @@ struct ContentView: View {
             store.s.quality = d.quality; store.s.codec = d.codec; store.s.upscale = d.upscale
             store.s.frameGen = d.frameGen; store.s.hdr = d.hdr
             store.s.statsOverlay = d.statsOverlay
-            store.s.inputDelayCompensation = d.inputDelayCompensation
+            store.s.inputDelayCompensation = d.inputDelayCompensation; store.s.aspect = d.aspect
         case .audio:
             store.s.voiceChat = d.voiceChat; store.s.gameVolume = d.gameVolume
             store.micEnabled = true; store.s.micVolume = d.micVolume
