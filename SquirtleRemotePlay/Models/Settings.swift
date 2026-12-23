@@ -8,7 +8,7 @@ enum GuestPermission: String, Codable, CaseIterable { case view = "View", contro
 struct AppSettings: Codable, Equatable {
     // Video
     var quality = "1080p60"; var upscale = "FSR-style"; var frameGen = "Motion · 120"
-    var hdr = true; var statsOverlay = false; var inputDelayCompensation = false
+    var hdr = true; var statsOverlay = true; var inputDelayCompensation = true
     // Controller
     var vibrationStrength = 10.0; var deadzoneLeft = 4.0; var deadzoneRight = 4.0; var menuHaptics = 7.0
     // Audio
@@ -27,15 +27,38 @@ struct AppSettings: Codable, Equatable {
     var blockPSButton = true; var blockOptionsButton = true; var blockCaptureButton = true
     var backgroundHosting = true; var lowLatencyMode = true
     // Touch layout (normalized 0...1 centers; D-pad and face buttons move as ONE group each)
-    var dpadCenter = CGPoint(x: 0.14, y: 0.62); var faceCenter = CGPoint(x: 0.86, y: 0.62)
-    var leftStickCenter = CGPoint(x: 0.30, y: 0.78); var rightStickCenter = CGPoint(x: 0.70, y: 0.78)
+    var dpadCenter = CGPoint(x: 0.125, y: 0.44); var faceCenter = CGPoint(x: 0.875, y: 0.44)
+    var leftStickCenter = CGPoint(x: 0.18, y: 0.735); var rightStickCenter = CGPoint(x: 0.74, y: 0.735)
+}
+
+/// Simulator screenshot seed: `-SRPScreen <name>` launch argument opens a
+/// screen with the approved-preview example state (join code SQRT-7K2P,
+/// queue watch, guest request, code digits 482) so IPA-Test-Lab can
+/// screenshot every tab/popup/editor and compare against the previews.
+/// Normal launches never fake a session.
+enum PreviewSeed {
+    static var screen: String? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-SRPScreen"), i + 1 < args.count else { return nil }
+        return args[i + 1]
+    }
+    static var enabled: Bool { screen != nil }
 }
 
 @MainActor final class SettingsStore: ObservableObject {
     @Published var s: AppSettings { didSet { save() } }
+    @Published var micEnabled: Bool {
+        didSet { UserDefaults.standard.set(micEnabled, forKey: "squirtleRemotePlay.micEnabled") }
+    }
     private let key = "squirtleRemotePlay.settings.v1"
     init() {
-        if let d = UserDefaults.standard.data(forKey: key),
+        micEnabled = UserDefaults.standard.object(forKey: "squirtleRemotePlay.micEnabled") as? Bool ?? true
+        if PreviewSeed.enabled {
+            var v = AppSettings()
+            v.paired = true
+            v.joinCode = "SQRT-7K2P"
+            s = v
+        } else if let d = UserDefaults.standard.data(forKey: key),
            let v = try? JSONDecoder().decode(AppSettings.self, from: d) { s = v }
         else { s = AppSettings() }
     }
