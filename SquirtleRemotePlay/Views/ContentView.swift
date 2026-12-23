@@ -104,6 +104,9 @@ struct ContentView: View {
             // guest entering the code actually reaches this phone.
             relay.settingsProvider = { [weak store] in store?.s ?? AppSettings() }
             relay.onGuestInput = { state in sharedChiakiBridge.setGuestState(state) }
+            relay.onHostLog = { message in
+                sharedChiakiBridge.onEvent?(.log(message))
+            }
             if !store.s.joinCode.isEmpty { relay.startHosting(code: store.s.joinCode) }
             _ = await sharedChiakiBridge.discover()
         }
