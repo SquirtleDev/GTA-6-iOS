@@ -6,9 +6,12 @@ import AVFoundation
 /// Float32 and schedules on AVAudioPlayerNode with a small buffer cap
 /// so latency can't grow unbounded if the network bursts.
 ///
-/// Session category is .playAndRecord (voice chat shares it); the host
-/// background-audio mode in Info.plist keeps this alive. Volume maps to
-/// the Audio tab game-volume setting via `volume` (0...1).
+/// Audio failure must NEVER crash or block the stream: every engine
+/// step is guarded and start() reports success/failure instead of
+/// throwing. Category is .playback (not .playAndRecord): touching the
+/// input node without mic permission / route crashed AVFAudio with a
+/// nullptr inputNode/outputNode on device. Voice chat will switch the
+/// category when it actually opens the mic.
 /// Not device-verified yet — see CHIAKI.md.
 final class StreamAudioPlayer {
     private let engine = AVAudioEngine()
@@ -16,24 +19,41 @@ final class StreamAudioPlayer {
     private var format: AVAudioFormat?
     private var channels: Int = 0
     private var queuedBuffers = 0
+    private var attached = false
+    private var connected = false
     private let lock = NSLock()
     var volume: Float = 0.8 { didSet { node.volume = volume } }
 
-    func start() {
+    /// Returns false on any audio failure; caller keeps streaming.
+    @discardableResult
+    func start() -> Bool {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .default,
-                                 options: [.defaultToSpeaker, .allowBluetooth])
-        try? session.setActive(true)
-        if !engine.isRunning {
+        do {
+            try session.setCategory(.playback, mode: .default,
+                                    options: [.mixWithOthers])
+            try session.setActive(true)
+        } catch { return false }
+        if !attached {
             engine.attach(node)
-            try? engine.start()
+            attached = true
+        }
+        // Connect BEFORE start: starting an engine whose player node
+        // has no output path is what hit the nullptr outputNode crash.
+        if !connected {
+            engine.connect(node, to: engine.mainMixerNode, format: nil)
+            connected = true
         }
         node.volume = volume
+        if !engine.isRunning {
+            engine.prepare()
+            do { try engine.start() } catch { return false }
+        }
+        return engine.isRunning
     }
 
     func stop() {
-        node.stop()
-        engine.stop()
+        if attached { node.stop() }
+        if engine.isRunning { engine.stop() }
         lock.lock(); queuedBuffers = 0; lock.unlock()
         format = nil
         channels = 0
@@ -43,21 +63,25 @@ final class StreamAudioPlayer {
     func setHeader(channels: Int, sampleRate: Int) {
         guard channels > 0, channels <= 8, sampleRate > 0 else { return }
         if channels == self.channels, format != nil { return }
+        guard start() else { return }  // audio dead -> stream continues silent
         self.channels = channels
         format = AVAudioFormat(commonFormat: .pcmFormatFloat32,
                                sampleRate: Double(sampleRate),
                                channels: AVAudioChannelCount(channels),
                                interleaved: false)
-        if let format {
+        if let format, attached {
+            node.stop()
             engine.disconnectNodeOutput(node)
             engine.connect(node, to: engine.mainMixerNode, format: format)
+            connected = true
+            if !engine.isRunning { try? engine.start() }
         }
-        if !node.isPlaying { node.play() }
+        if engine.isRunning, !node.isPlaying { node.play() }
     }
 
     /// PCM16LE interleaved frames from the C seam (chiaki thread).
     func enqueuePCM16(_ data: Data) {
-        guard let format, channels > 0 else { return }
+        guard let format, channels > 0, attached, engine.isRunning else { return }
         let frameCount = data.count / (2 * channels)
         guard frameCount > 0,
               let buffer = AVAudioPCMBuffer(pcmFormat: format,
