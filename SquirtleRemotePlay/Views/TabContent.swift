@@ -67,7 +67,7 @@ struct TabContent: View {
         switch tab {
         case .guest: return 8
         case .video: return 8
-        case .controller: return 6
+        case .controller: return 7
         case .audio: return 5
         case .controls: return 9
         case .host: return 15
@@ -140,6 +140,7 @@ struct TabContent: View {
         openRow("Touch Controls Editor", 3) { showTouchEditor = true }
         openRow("Controller Remap", 4) { showScheme = true }
         sliderRow("Menu Haptics Intensity", $store.s.menuHaptics, 5)
+        openRow("Test Vibration", 6) { sharedChiakiBridge.testRumble() }
     }
 
     @ViewBuilder private var audioRows: some View {
@@ -335,6 +336,7 @@ struct TabContent: View {
         case (.controller, 4): if intent == .cross { MenuSounds.shared.play(.select); showScheme = true }
         case (.controller, 5): navSlider({ store.s.menuHaptics },
                                          { store.s.menuHaptics = $0 }, intent)
+        case (.controller, 6): if intent == .cross { sharedChiakiBridge.testRumble() }
         // Audio
         case (.audio, 0): navToggle({ store.s.voiceChat }, { store.s.voiceChat = $0 }, intent)
         case (.audio, 1): navSlider({ store.s.gameVolume }, { store.s.gameVolume = $0 }, intent)
@@ -601,6 +603,10 @@ struct TabContent: View {
         case (.controller, 1), (.controller, 2):
             return ("DEADZONE", ["How far the stick moves before it registers.",
                                  "Raise it if your character drifts on its own."], false)
+        case (.controller, 6):
+            return ("TEST VIBRATION",
+                    ["Buzzes this phone hard right now, ignoring the strength slider.",
+                     "If you feel nothing, check Settings > Sounds & Haptics > System Haptics on the iPhone."], false)
         case (.controller, 5):
             return ("MENU HAPTICS INTENSITY",
                     ["Vibration strength for menu sounds — every click has a matching buzz.",
