@@ -722,6 +722,7 @@ struct TabContent: View {
                     ["Auto-Hide hides the touch buttons when a controller connects, and brings them back when it disconnects.",
                      "Always Show keeps touch buttons on screen even with a controller connected.",
                      "Always Hidden removes touch buttons entirely, controller or not.",
+                     "Push the left stick past its ring to sprint (L3 held). Pull back inside the ring or lift your finger to stop.",
                      "Gameplay stays clean either way."], false)
         case (.controls, 0):
             return ("TOUCH LAYOUT EDITOR",
