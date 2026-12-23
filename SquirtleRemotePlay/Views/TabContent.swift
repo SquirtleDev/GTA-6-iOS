@@ -1,73 +1,80 @@
 import SwiftUI
 
-/// One settings row: label left, value right, thin lavender divider.
-/// Selected row is a full white bar with dark text.
-struct Row<Content: View>: View {
-    let label: String; var selected = false; @ViewBuilder var content: () -> Content
-    var body: some View {
-        HStack {
-            Text(label.uppercased()).font(Theme.font(17))
-                .foregroundStyle(selected ? Theme.darkText : .white)
-            Spacer(); content()
-        }
-        .padding(.horizontal, 12).padding(.vertical, 9)
-        .background(selected ? Color.white : Color.clear)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
-    }
-}
-struct ValueText: View {
-    let text: String; var selected = false
-    var body: some View {
-        Text(text).font(Theme.font(17))
-            .foregroundStyle(selected ? Theme.darkText : Theme.lavender)
-    }
-}
-struct CycleValue: View {
-    let text: String; var selected = false; var step: (Int) -> Void
-    var body: some View {
-        HStack(spacing: 8) {
-            Text("<").onTapGesture { step(-1) }
-            ValueText(text: text, selected: selected)
-            Text(">").onTapGesture { step(1) }
-        }.font(Theme.font(17)).foregroundStyle(selected ? Theme.darkText : Theme.lavender)
-    }
-}
-struct DescPanel: View {
-    let title: String; let bodyText: String
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title.uppercased()).font(Theme.font(19, .bold)).foregroundStyle(.white)
-            Text(bodyText).font(Theme.font(16, .regular)).foregroundStyle(Theme.muted)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer()
-        }.frame(maxWidth: 320, alignment: .leading)
-    }
-}
-struct WiFiIndicator: View { // iPhone-style: 3 arcs + dot
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "wifi").font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-            ValueText(text: "Strong")
-        }
-    }
-}
-
+/// Left settings list + right description panel, 1:1 with the approved
+/// previews: section title, title-case rows (never uppercase — that was
+/// the MENU SOUND clip), selected row full white bar, thin dividers,
+/// scrollbar track, On/Off beside toggles, cycle counts (3 / 4),
+/// description title + divider + body. All sizes design units scaled by S.
 struct TabContent: View {
     @EnvironmentObject var store: SettingsStore
     let tab: Tab
+    let s: S
     @Binding var popup: Popup?
     @Binding var showTouchEditor: Bool
     @Binding var showScheme: Bool
+    @Binding var showWatch: Bool
     @State private var selected = 0
 
+    private var seed: Bool { PreviewSeed.enabled }
+    private var rowH: CGFloat { tab == .host ? 32 : 36 }
+
     var body: some View {
-        HStack(alignment: .top, spacing: 28) {
-            ScrollView {
-                VStack(spacing: 0) { rows }
-            }.frame(maxWidth: 560)
-            desc
-        }.frame(maxHeight: .infinity)
+        HStack(alignment: .top, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(sectionTitle).font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+                    .padding(.top, s.h(34)).padding(.bottom, s.h(12))
+                HStack(alignment: .top, spacing: s.w(10)) {
+                    VStack(spacing: 0) { rows }.frame(width: s.w(490))
+                    scrollbar
+                }
+                if tab == .controls {
+                    Text("Types: PlayStation · Xbox · Keyboard & Mouse")
+                        .font(s.f(17)).foregroundStyle(Theme.lavender).noWrap()
+                        .padding(.top, s.h(22)).padding(.leading, s.w(12))
+                }
+                if tab == .guest && seed { queueWatch }
+            }
+            descPanel.frame(width: s.w(519), alignment: .leading)
+                .padding(.leading, s.w(98)).padding(.top, s.h(80))
+            Spacer(minLength: 0)
+        }
+        .onAppear { selected = defaultSelected }
+        .onChange(of: tab) { _, _ in selected = defaultSelected }
+    }
+
+    private var sectionTitle: String {
+        switch tab {
+        case .guest: return "JOIN SESSION"
+        case .video: return "VIDEO"
+        case .controller: return "DUALSENSE® WIRELESS CONTROLLER FEATURES"
+        case .audio: return "AUDIO"
+        case .controls: return "CUSTOMIZE CONTROLS"
+        case .host: return "HOST SESSION"
+        }
+    }
+    private var defaultSelected: Int {
+        switch tab {
+        case .controls: return 8
+        case .host: return 1
+        default: return 0
+        }
+    }
+    private var rowCount: Int {
+        switch tab {
+        case .guest: return 8
+        case .video, .controller: return 6
+        case .audio: return 5
+        case .controls: return 9
+        case .host: return 15
+        }
+    }
+    private var scrollbar: some View {
+        let total = CGFloat(rowCount) * rowH
+        return ZStack(alignment: .top) {
+            Rectangle().fill(Color.white.opacity(0.35)).frame(width: max(1, s.w(2)))
+            Rectangle().fill(Color.white)
+                .frame(width: max(1.5, s.w(3)), height: s.h(tab == .host ? 220 : 150))
+        }.frame(height: s.h(total))
     }
 
     @ViewBuilder private var rows: some View {
@@ -80,169 +87,438 @@ struct TabContent: View {
         case .host: hostRows
         }
     }
-    private func sel(_ i: Int) -> Bool { selected == i }
-    private func tap(_ i: Int) { selected = i; MenuSounds.shared.play(.moveDown) }
-    private func toggleRow(_ i: Int, _ label: String, _ binding: Binding<Bool>) -> some View {
-        Row(label: label, selected: sel(i)) {
-            GTAToggle(isOn: binding) { MenuSounds.shared.play(.toggle) }
-        }.onTapGesture { tap(i) }
+
+    @ViewBuilder private var guestRows: some View {
+        Row(label: "Join Code", index: 0, selected: $selected, s: s, height: rowH) {
+            CycleText(text: seed ? "SQRT-7K2P" : (store.s.joinCode.isEmpty ? "Enter Code" : store.s.joinCode),
+                      s: s, dark: selected == 0)
+        } action: { popup = .joinCode }
+        infoRow("Host", seed ? "Squirtle's PS5" : "—", 1)
+        infoRow("Connection", seed ? "84 ms" : "Not Connected", 2)
+        infoRow("Request Status", seed ? "Waiting" : "Idle", 3)
+        infoRow("Permission", store.s.guestPermission.rawValue, 4)
+        toggleRow("Reconnect Auto-Resume", $store.s.reconnectAutoResume, 5)
+        wifiRow(6)
+        Row(label: "Join Host", index: 7, selected: $selected, s: s, height: rowH) {
+            CycleText(text: "Send Request", s: s, dark: selected == 7)
+        } action: { popup = .joinCode }
     }
-    private func sliderRow(_ i: Int, _ label: String, _ binding: Binding<Double>) -> some View {
-        Row(label: label, selected: sel(i)) {
-            HStack(spacing: 10) {
-                GTASlider(value: binding) { MenuSounds.shared.play(.adjust) }
-                ValueText(text: "\(Int(binding.wrappedValue))", selected: sel(i))
-                    .frame(width: 28, alignment: .trailing)
+
+    @ViewBuilder private var videoRows: some View {
+        cycleRow("Quality", $store.s.quality, ["720p30", "720p60", "1080p60", "1080p30"], 0)
+        cycleRow("Upscale", $store.s.upscale, ["Off", "FSR-style", "Sharp", "Bilinear"], 1)
+        cycleRow("Frame Gen", $store.s.frameGen, ["Off", "Blend · 60", "Motion · 120"], 2)
+        toggleRow("HDR", $store.s.hdr, 3)
+        toggleRow("Stats Overlay", $store.s.statsOverlay, 4)
+        toggleRow("Input Delay Compensation", $store.s.inputDelayCompensation, 5)
+    }
+
+    @ViewBuilder private var controllerRows: some View {
+        sliderRow("Vibration & Haptics Strength", $store.s.vibrationStrength, 0)
+        sliderRow("Deadzone (Left Stick)", $store.s.deadzoneLeft, 1)
+        sliderRow("Deadzone (Right Stick)", $store.s.deadzoneRight, 2)
+        openRow("Touch Controls Editor", 3) { showTouchEditor = true }
+        openRow("Controller Remap", 4) { showScheme = true }
+        sliderRow("Menu Haptics Intensity", $store.s.menuHaptics, 5)
+    }
+
+    @ViewBuilder private var audioRows: some View {
+        toggleRow("Voice Chat", $store.s.voiceChat, 0)
+        sliderRow("Game Volume", $store.s.gameVolume, 1)
+        toggleRow("Microphone", $store.micEnabled, 2)
+        sliderRow("Mic Volume", $store.s.micVolume, 3)
+        sliderRow("Menu Sound Volume", $store.s.menuSoundVolume, 4)
+    }
+
+    @ViewBuilder private var controlsRows: some View {
+        openRow("Touch Layout Editor", 0) { showTouchEditor = true }
+        sliderRow("Button Size", $store.s.buttonSize, 1)
+        sliderRow("Button Opacity", $store.s.buttonOpacity, 2)
+        openRow("Remap Buttons", 3) { showScheme = true }
+        toggleRow("Left-Handed Flip", $store.s.leftHandedFlip, 4)
+        Row(label: "Reset Layout", index: 5, selected: $selected, s: s, height: rowH) {
+            CycleText(text: "Reset", s: s, dark: selected == 5)
+        } action: { store.resetLayout() }
+        Row(label: "Controller Type", index: 6, selected: $selected, s: s, height: rowH) {
+            CycleText(text: store.s.controlType.rawValue, s: s, dark: selected == 6, arrows: .both)
+        } action: { cycleControlType() }
+        openRow("Keyboard & Mouse", 7) { store.s.controlType = .keyboardMouse; showScheme = true }
+        Row(label: "Touch Controls", index: 8, selected: $selected, s: s, height: rowH) {
+            CycleText(text: store.s.touchVisibility.rawValue, s: s, dark: selected == 8, arrows: .both)
+        } action: { cycleTouchVisibility() }
+    }
+
+    @ViewBuilder private var hostRows: some View {
+        Row(label: "Pair with PS5", index: 0, selected: $selected, s: s, height: rowH) {
+            CycleText(text: store.s.paired ? "Paired" : "Not Paired", s: s, dark: selected == 0)
+        } action: { popup = .pairing }
+        Row(label: "Join Code", index: 1, selected: $selected, s: s, height: rowH) {
+            CycleText(text: store.s.joinCode.isEmpty ? "Generate" : store.s.joinCode,
+                      s: s, dark: selected == 1)
+        } action: { store.refreshJoinCode() }
+        toggleRow("Guest Input", $store.s.guestInput, 2)
+        toggleRow("Pause Input", $store.s.pauseInput, 3)
+        infoRow("Max Guests Queue", "\(store.s.maxGuestsQueue)", 4)
+        toggleRow("Block PlayStation Button", $store.s.blockPSButton, 5)
+        toggleRow("Block Options Button", $store.s.blockOptionsButton, 6)
+        toggleRow("Block Capture/Create Button", $store.s.blockCaptureButton, 7)
+        toggleRow("Background Hosting", $store.s.backgroundHosting, 8)
+        toggleRow("Low Latency Mode", $store.s.lowLatencyMode, 9)
+        Row(label: "Guest Permission", index: 10, selected: $selected, s: s, height: rowH) {
+            CycleText(text: store.s.guestPermission.rawValue, s: s, dark: selected == 10)
+        } action: {
+            store.s.guestPermission = store.s.guestPermission == .control ? .view : .control
+        }
+        Row(label: "Session Timer / Auto-Kick", index: 11, selected: $selected, s: s, height: rowH) {
+            CycleText(text: "\(store.s.sessionTimerMinutes) min", s: s, dark: selected == 11)
+        } action: {
+            let opts = [15, 30, 60, 120]
+            let i = opts.firstIndex(of: store.s.sessionTimerMinutes) ?? 2
+            store.s.sessionTimerMinutes = opts[(i + 1) % opts.count]
+        }
+        toggleRow("Host Override", $store.s.hostOverride, 12)
+        toggleRow("Auto Next Guest", $store.s.autoNextGuest, 13)
+        wifiRow(14)
+    }
+
+    private func infoRow(_ label: String, _ value: String, _ i: Int) -> some View {
+        Row(label: label, index: i, selected: $selected, s: s, height: rowH) {
+            Text(value).font(s.f(20))
+                .foregroundStyle(selected == i ? Theme.darkText : Theme.lavender).noWrap()
+        }
+    }
+    private func wifiRow(_ i: Int) -> some View {
+        Row(label: "WiFi", index: i, selected: $selected, s: s, height: rowH) {
+            HStack(spacing: s.w(10)) {
+                WifiIcon(s: s, dark: selected == i)
+                Text("Strong").font(s.f(20))
+                    .foregroundStyle(selected == i ? Theme.darkText : Theme.lavender).noWrap()
             }
-        }.onTapGesture { tap(i) }
+        }
     }
-    private func cycle<T: Equatable>(_ options: [T], _ current: T, _ d: Int, _ set: (T) -> Void) {
-        guard let i = options.firstIndex(of: current) else { return }
-        set(options[(i + d + options.count) % options.count])
+    private func toggleRow(_ label: String, _ binding: Binding<Bool>, _ i: Int) -> some View {
+        Row(label: label, index: i, selected: $selected, s: s, height: rowH) {
+            HStack(spacing: s.w(12)) {
+                Text(binding.wrappedValue ? "On" : "Off").font(s.f(20))
+                    .foregroundStyle(selected == i ? Theme.darkText : Theme.lavender).noWrap()
+                GTAToggle(isOn: binding, s: s) { MenuSounds.shared.play(.toggle) }
+            }
+        } action: { binding.wrappedValue.toggle(); MenuSounds.shared.play(.toggle) }
+    }
+    private func sliderRow(_ label: String, _ binding: Binding<Double>, _ i: Int) -> some View {
+        Row(label: label, index: i, selected: $selected, s: s, height: rowH) {
+            HStack(spacing: s.w(14)) {
+                GTASlider(value: binding, s: s) { MenuSounds.shared.play(.adjust) }
+                Text("\(Int(binding.wrappedValue))").font(s.f(20))
+                    .foregroundStyle(selected == i ? Theme.darkText : Theme.lavender)
+                    .noWrap().frame(width: s.w(26), alignment: .leading)
+            }
+        }
+    }
+    private func cycleRow(_ label: String, _ binding: Binding<String>, _ opts: [String], _ i: Int) -> some View {
+        Row(label: label, index: i, selected: $selected, s: s, height: rowH) {
+            let pos = (opts.firstIndex(of: binding.wrappedValue) ?? 0) + 1
+            CycleText(text: "\(binding.wrappedValue)   \(pos) / \(opts.count)", s: s, dark: selected == i)
+        } action: {
+            let pos = opts.firstIndex(of: binding.wrappedValue) ?? 0
+            binding.wrappedValue = opts[(pos + 1) % opts.count]
+            MenuSounds.shared.play(.adjust)
+        }
+    }
+    private func openRow(_ label: String, _ i: Int, action: @escaping () -> Void) -> some View {
+        Row(label: label, index: i, selected: $selected, s: s, height: rowH) {
+            CycleText(text: "Open", s: s, dark: selected == i)
+        } action: { MenuSounds.shared.play(.select); action() }
+    }
+    private func cycleControlType() {
+        let all = ControlType.allCases
+        let i = all.firstIndex(of: store.s.controlType) ?? 0
+        store.s.controlType = all[(i + 1) % all.count]
+        MenuSounds.shared.play(.adjust)
+    }
+    private func cycleTouchVisibility() {
+        let all = TouchVisibility.allCases
+        let i = all.firstIndex(of: store.s.touchVisibility) ?? 0
+        store.s.touchVisibility = all[(i + 1) % all.count]
         MenuSounds.shared.play(.adjust)
     }
 
-    // MARK: Guest — join a host playing GTA 6, queue watch while waiting
-    @ViewBuilder private var guestRows: some View {
-        Row(label: "Join Code", selected: sel(0)) {
-            ValueText(text: store.s.joinCode.isEmpty ? "Enter Code" : store.s.joinCode, selected: sel(0))
-        }.onTapGesture { tap(0); popup = .joinCode }
-        Row(label: "Host") { ValueText(text: "—") }.onTapGesture { tap(1) }
-        Row(label: "Connection") { ValueText(text: "Not Connected") }.onTapGesture { tap(2) }
-        Row(label: "Request Status") { ValueText(text: "Idle") }.onTapGesture { tap(3) }
-        Row(label: "Permission") { ValueText(text: store.s.guestPermission.rawValue) }.onTapGesture { tap(4) }
-        toggleRow(5, "Reconnect Auto-Resume", $store.s.reconnectAutoResume)
-        Row(label: "WiFi") { WiFiIndicator() }.onTapGesture { tap(6) }
-        Row(label: "Join Host — Send Request") { PromptDisc(symbol: "✕") }
-            .onTapGesture { tap(7); MenuSounds.shared.play(.select); popup = .joinCode }
-        // Queue watch appears ONLY while queued behind someone playing;
-        // queue empty = hidden completely. View only, no controls.
+    /// Queue watch: only while queued behind someone playing; hidden
+    /// completely when the queue is empty. Seed shows the preview state.
+    private var queueWatch: some View {
+        VStack(alignment: .leading, spacing: s.h(8)) {
+            HStack {
+                HStack(spacing: s.w(12)) {
+                    Text("WATCHING").font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+                    Circle().fill(Theme.pink).frame(width: s.h(11), height: s.h(11))
+                    Text("LIVE").font(s.f(18, .bold)).foregroundStyle(Theme.pink).noWrap()
+                }
+                Spacer()
+                Text("VIEW ONLY").font(s.f(17, .bold)).foregroundStyle(.white).noWrap()
+            }.frame(width: s.w(490))
+            HStack(alignment: .top, spacing: s.w(26)) {
+                ZStack(alignment: .bottomLeading) {
+                    if let url = Bundle.main.url(forResource: "gameplay", withExtension: "jpg"),
+                       let img = UIImage(contentsOfFile: url.path) {
+                        Image(uiImage: img).resizable().scaledToFill()
+                            .frame(width: s.w(300), height: s.h(168)).clipped()
+                    }
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: s.h(15), weight: .bold)).foregroundStyle(.white)
+                                .padding(s.h(6))
+                                .background(RoundedRectangle(cornerRadius: s.h(6)).fill(Color.black.opacity(0.55)))
+                        }
+                        Spacer()
+                        HStack {
+                            Text("NOW PLAYING").font(s.f(15)).foregroundStyle(Theme.lavender).noWrap()
+                            Spacer()
+                        }
+                        .padding(.horizontal, s.w(10)).frame(height: s.h(26))
+                        .background(Color.black.opacity(0.75))
+                    }.frame(width: s.w(300), height: s.h(168))
+                }
+                .overlay(Rectangle().stroke(Color.white.opacity(0.5), lineWidth: 1))
+                .onTapGesture { showWatch = true }
+                VStack(alignment: .leading, spacing: s.h(6)) {
+                    Text("QUEUE POSITION").font(s.f(16, .bold)).foregroundStyle(Theme.lavender).noWrap()
+                    Text("2 OF 3").font(s.f(30, .bold)).foregroundStyle(.white).noWrap()
+                    Text("Watching while you wait.\nNo controls until\nit's your turn.")
+                        .font(s.f(16)).foregroundStyle(Theme.lavender)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: s.w(8)) {
+                        Text("FULLSCREEN").font(s.f(17, .bold)).foregroundStyle(.white).noWrap()
+                        PromptDisc(symbol: "✕", s: s)
+                    }.padding(.top, s.h(8)).onTapGesture { showWatch = true }
+                }
+            }
+        }.padding(.top, s.h(14))
     }
-    // MARK: Video — GTA 6 stream quality
-    @ViewBuilder private var videoRows: some View {
-        Row(label: "Quality", selected: sel(0)) {
-            CycleValue(text: store.s.quality, selected: sel(0)) {
-                cycle(["720p30", "720p60", "1080p30", "1080p60"], store.s.quality, $0) { store.s.quality = $0 }
-            }
-        }.onTapGesture { tap(0) }
-        Row(label: "Upscale") {
-            CycleValue(text: store.s.upscale) {
-                cycle(["Off", "Bilinear", "Sharp", "FSR-style"], store.s.upscale, $0) { store.s.upscale = $0 }
-            }
-        }.onTapGesture { tap(1) }
-        Row(label: "Frame Gen") {
-            CycleValue(text: store.s.frameGen) {
-                cycle(["Off", "Blend · 60", "Motion · 60", "Motion · 120"], store.s.frameGen, $0) { store.s.frameGen = $0 }
-            }
-        }.onTapGesture { tap(2) }
-        toggleRow(3, "HDR", $store.s.hdr)
-        toggleRow(4, "Stats Overlay", $store.s.statsOverlay)
-        toggleRow(5, "Input Delay Compensation", $store.s.inputDelayCompensation)
-    }
-    // MARK: Controller — no adaptive triggers, ever
-    @ViewBuilder private var controllerRows: some View {
-        sliderRow(0, "Vibration & Haptics Strength", $store.s.vibrationStrength)
-        sliderRow(1, "Deadzone Left", $store.s.deadzoneLeft)
-        sliderRow(2, "Deadzone Right", $store.s.deadzoneRight)
-        Row(label: "Touch Controls Editor") { ValueText(text: "Open") }
-            .onTapGesture { tap(3); showTouchEditor = true }
-        Row(label: "Controller Remap") { ValueText(text: "Open") }
-            .onTapGesture { tap(4); showScheme = true }
-        sliderRow(5, "Menu Haptics Intensity", $store.s.menuHaptics) // 0 = off
-    }
-    @ViewBuilder private var audioRows: some View {
-        toggleRow(0, "Voice Chat", $store.s.voiceChat)
-        sliderRow(1, "Game Volume", $store.s.gameVolume)
-        Row(label: "Microphone") { ValueText(text: store.s.microphone) }.onTapGesture { tap(2) }
-        sliderRow(3, "Mic Volume", $store.s.micVolume)
-        sliderRow(4, "Menu Sound Volume", $store.s.menuSoundVolume)
-    }
-    // MARK: Controls — GTA 6 scheme, PS / Xbox / Keyboard & Mouse (no Switch)
-    @ViewBuilder private var controlsRows: some View {
-        Row(label: "Control Scheme", selected: sel(0)) {
-            ValueText(text: "Open", selected: sel(0))
-        }.onTapGesture { tap(0); showScheme = true }
-        Row(label: "Controller Type") {
-            CycleValue(text: store.s.controlType.rawValue) {
-                cycle(ControlType.allCases, store.s.controlType, $0) { store.s.controlType = $0 }
-            }
-        }.onTapGesture { tap(1) }
-        Row(label: "Touch Layout Editor") { ValueText(text: "Open") }
-            .onTapGesture { tap(2); showTouchEditor = true }
-        sliderRow(3, "Button Size", $store.s.buttonSize)
-        sliderRow(4, "Button Opacity", $store.s.buttonOpacity)
-        toggleRow(5, "Left-Handed Flip", $store.s.leftHandedFlip)
-        Row(label: "Touch Controls") {
-            CycleValue(text: store.s.touchVisibility.rawValue) {
-                cycle(TouchVisibility.allCases, store.s.touchVisibility, $0) { store.s.touchVisibility = $0 }
-            }
-        }.onTapGesture { tap(6) }
-        Row(label: "Keyboard & Mouse") { ValueText(text: "GTA Preset") }
-            .onTapGesture { tap(7); store.s.controlType = .keyboardMouse; showScheme = true }
-        Row(label: "Reset Layout") { ValueText(text: "Reset") }
-            .onTapGesture { tap(8); store.resetLayout() }
-    }
-    // MARK: Host — host stays here, GTA 6 on the PS5 TV
-    // 15 rows exceed ViewBuilder's 10-child limit, so split into two
-    // Groups (transparent in the VStack — UI identical).
-    @ViewBuilder private var hostRows: some View {
-        Group {
-        Row(label: "Pair with PS5", selected: sel(0)) {
-            ValueText(text: store.s.paired ? "Paired" : "Pair", selected: sel(0))
-        }.onTapGesture { tap(0); popup = .pairing }
-        Row(label: "Join Code") {
-            HStack(spacing: 10) {
-                ValueText(text: store.s.joinCode.isEmpty ? "—" : store.s.joinCode)
-                Text("REFRESH").font(Theme.font(14)).foregroundStyle(Theme.pink)
-                    .onTapGesture { store.refreshJoinCode(); MenuSounds.shared.play(.select) }
-            }
-        }.onTapGesture { tap(1); if store.s.joinCode.isEmpty { store.refreshJoinCode() } }
-        toggleRow(2, "Guest Input", $store.s.guestInput)
-        toggleRow(3, "Pause Input", $store.s.pauseInput)
-        Row(label: "Guest Permission") {
-            CycleValue(text: store.s.guestPermission.rawValue) {
-                cycle(GuestPermission.allCases, store.s.guestPermission, $0) { store.s.guestPermission = $0 }
-            }
-        }.onTapGesture { tap(4) }
-        Row(label: "Session Timer / Auto-Kick") {
-            CycleValue(text: "\(store.s.sessionTimerMinutes) min") {
-                cycle([15, 30, 60, 120], store.s.sessionTimerMinutes, $0) { store.s.sessionTimerMinutes = $0 }
-            }
-        }.onTapGesture { tap(5) }
-        toggleRow(6, "Host Override", $store.s.hostOverride)
-        toggleRow(7, "Auto Next Guest", $store.s.autoNextGuest)
-        }
-        Group {
-        Row(label: "Max Guests Queue") { ValueText(text: "3") }.onTapGesture { tap(8) } // fixed
-        toggleRow(9, "Block PlayStation Button", $store.s.blockPSButton)
-        toggleRow(10, "Block Options Button", $store.s.blockOptionsButton)
-        toggleRow(11, "Block Capture/Create Button", $store.s.blockCaptureButton)
-        toggleRow(12, "Background Hosting", $store.s.backgroundHosting)
-        toggleRow(13, "Low Latency Mode", $store.s.lowLatencyMode) // Host only
-        Row(label: "WiFi") { WiFiIndicator() }.onTapGesture { tap(14) }
+
+    @ViewBuilder private var descPanel: some View {
+        switch tab {
+        case .guest: guestDesc
+        case .host: hostDesc
+        default: standardDesc
         }
     }
 
-    private var desc: some View {
-        switch tab {
-        case .guest:
-            return DescPanel(title: "Play GTA 6 Together",
-                bodyText: "Enter the host's 8-digit join code. The host approves your request, then you control their GTA 6 session. One controller only — View or Control, no co-op. While queued behind another guest you can watch, view only.")
-        case .video:
-            return DescPanel(title: "Video",
-                bodyText: "Quality is the stream resolution and frame rate from the PS5. Upscale sharpens GTA 6 to your screen. Frame Gen creates extra frames for smoothness. HDR needs H.265 HDR on at the PS5.")
-        case .controller:
-            return DescPanel(title: "Controller",
-                bodyText: "Vibration relays from the game to your controller or phone. Menu Haptics Intensity at 0 turns menu vibration off. No adaptive triggers — Remote Play doesn't expose real trigger force.")
-        case .audio:
-            return DescPanel(title: "Audio",
-                bodyText: "Voice chat runs between host and guest alongside the game. Menu Sound Volume controls the settings clicks.")
-        case .controls:
-            return DescPanel(title: "Controls",
-                bodyText: "GTA 6 control scheme for PlayStation, Xbox, or Keyboard & Mouse (GTA preset: WASD move, IJKL look, double-tap W sprint). Touch Controls Auto-Hide hides touch buttons when a controller connects; Always Show keeps them; Always Hidden removes them.")
-        case .host:
-            return DescPanel(title: "Host GTA 6",
-                bodyText: "You stay on this tab; the game is on your PS5 TV and your guest controls it. Join codes never expire — refreshing kills the old code. Blocked PS/Options/Capture buttons are hidden from the guest entirely.")
+    private var standardDesc: some View {
+        let d = descText
+        return VStack(alignment: .leading, spacing: s.h(14)) {
+            Text(d.title).font(s.f(22, .bold)).foregroundStyle(.white).noWrap()
+            Rectangle().fill(Theme.divider).frame(height: 1)
+            ForEach(Array(d.paragraphs.enumerated()), id: \.offset) { i, p in
+                Text(p).font(s.f(19, d.boldSecond && i == 1 ? .bold : .regular))
+                    .foregroundStyle(i == 0 ? Theme.lavender : .white)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+    }
+
+    private var guestDesc: some View {
+        VStack(alignment: .leading, spacing: s.h(14)) {
+            Text("ENTER JOIN CODE").font(s.f(22, .bold)).foregroundStyle(.white).noWrap()
+            Rectangle().fill(Theme.divider).frame(height: 1)
+            Text("Enter the code from your host. They approve your request before you can control their PS5.")
+                .font(s.f(19)).foregroundStyle(Theme.lavender)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Your controller inputs are sent to the host. Video and vibration come back to you.")
+                .font(s.f(19, .bold)).foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(seed ? "SQRT-7K2P" : (store.s.joinCode.isEmpty ? "—" : store.s.joinCode))
+                .font(s.f(46, .bold)).foregroundStyle(.white).noWrap().padding(.top, s.h(18))
+            Rectangle().fill(Theme.divider).frame(height: 1)
+            Text("REQUEST TO JOIN").font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+            HStack(spacing: s.w(10)) {
+                Text("SEND REQUEST").font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+                PromptDisc(symbol: "✕", s: s)
+            }.onTapGesture { popup = .joinCode }
+            Text(seed ? "Waiting for host approval..." : "No request sent yet.")
+                .font(s.f(17)).foregroundStyle(Theme.muted).noWrap()
+            if seed {
+                Text("Watch view only shows while you're queued behind someone playing. Queue empty = hidden completely.")
+                    .font(s.f(17)).foregroundStyle(Theme.lavender)
+                    .fixedSize(horizontal: false, vertical: true).padding(.top, s.h(16))
+            }
+        }
+    }
+
+    private var hostDesc: some View {
+        VStack(alignment: .leading, spacing: s.h(12)) {
+            Text("JOIN CODE").font(s.f(22, .bold)).foregroundStyle(.white).noWrap()
+            Rectangle().fill(Theme.divider).frame(height: 1)
+            Text("Share this code with your guest. They enter it on their device to request control of your PS5 from anywhere in the world.")
+                .font(s.f(19)).foregroundStyle(Theme.lavender)
+                .fixedSize(horizontal: false, vertical: true)
+            // Settled rule overrides the stale preview text: codes never expire.
+            Text("Codes never expire — refreshing generates a new code and kills the old one. You approve every guest before they can play.")
+                .font(s.f(19, .bold)).foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(store.s.joinCode.isEmpty ? "—" : store.s.joinCode)
+                .font(s.f(46, .bold)).foregroundStyle(.white).noWrap().padding(.top, s.h(10))
+            if seed {
+                Rectangle().fill(Theme.divider).frame(height: 1)
+                Text("GUEST REQUEST").font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+                Text("GuestPlayer · DualSense connected · 84 ms")
+                    .font(s.f(17)).foregroundStyle(Theme.lavender).noWrap()
+                HStack(spacing: s.w(90)) {
+                    FooterPrompt(label: "APPROVE", symbol: "✕", s: s) { MenuSounds.shared.play(.popupYes) }
+                    FooterPrompt(label: "DENY", symbol: "○", s: s) { MenuSounds.shared.play(.backCancel) }
+                }
+                Rectangle().fill(Theme.divider).frame(height: 1)
+                HStack {
+                    Text("CONNECTED GUEST").font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+                    Spacer()
+                    FooterPrompt(label: "KICK", symbol: "△", s: s) { MenuSounds.shared.play(.select) }
+                }
+                Text("GuestPlayer · input on").font(s.f(17)).foregroundStyle(Theme.lavender).noWrap()
+                Rectangle().fill(Theme.divider).frame(height: 1)
+                HStack(spacing: s.w(10)) {
+                    Text("END SESSION").font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+                    PromptDisc(symbol: "✕", s: s)
+                }
+                Text("Blocked buttons are hidden from the guest — touch overlay and guest editor included.")
+                    .font(s.f(17)).foregroundStyle(Theme.lavender)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var descText: (title: String, paragraphs: [String], boldSecond: Bool) {
+        switch (tab, selected) {
+        case (.video, 0):
+            return ("QUALITY",
+                    ["The stream resolution and frame rate sent from the PS5.",
+                     "1080p60 is the highest Remote Play quality. Lower it if the connection stutters."], true)
+        case (.video, 1):
+            return ("UPSCALE",
+                    ["Sharpens the stream on your screen. FSR-style is the balanced pick.",
+                     "Higher upscale costs battery and can add delay."], true)
+        case (.video, 2):
+            return ("FRAME GEN",
+                    ["Generates extra frames for a smoother picture, up to 120.",
+                     "Motion uses movement between frames. Turn it off if it feels laggy."], true)
+        case (.video, 3):
+            return ("HDR", ["High dynamic range from the PS5 stream.",
+                            "Needs an HDR game and display to show a difference."], true)
+        case (.video, 4):
+            return ("STATS OVERLAY",
+                    ["Shows bitrate, frame rate and delay over the stream.",
+                     "Hidden during play unless you turn this on."], true)
+        case (.video, 5):
+            return ("INPUT DELAY COMPENSATION",
+                    ["Keeps buffers as small as possible so inputs feel instant.",
+                     "On a weak connection this can cause stutter."], true)
+        case (.controller, 0):
+            return ("VIBRATION & HAPTICS STRENGTH",
+                    ["The strength of vibration from your controller.",
+                     "Set Menu Haptics Intensity to 0 to turn it off."], false)
+        case (.controller, 1), (.controller, 2):
+            return ("DEADZONE", ["How far the stick moves before it registers.",
+                                 "Raise it if your character drifts on its own."], false)
+        case (.controller, 5):
+            return ("MENU HAPTICS INTENSITY",
+                    ["Vibration strength for menu sounds — every click has a matching buzz.",
+                     "Set to 0 to turn menu vibration off."], false)
+        case (.audio, 0):
+            return ("VOICE CHAT",
+                    ["Talk to your guest or host while you play. Your microphone stays off until you turn this on.",
+                     "Voice runs on the same connection as the stream — no extra app, no phone call."], true)
+        case (.audio, 1):
+            return ("GAME VOLUME", ["Volume of the PS5 game audio on this device.",
+                                    "Does not change the volume on the host's TV."], false)
+        case (.audio, 2):
+            return ("MICROPHONE", ["Your iPhone microphone for voice chat.",
+                                   "Turn Voice Chat on to be heard."], false)
+        case (.audio, 3):
+            return ("MIC VOLUME", ["How loud your voice is to the other player.",
+                                   "Raise it if they can barely hear you."], false)
+        case (.audio, 4):
+            return ("MENU SOUND VOLUME", ["Volume of the menu clicks and tab sounds.",
+                                          "Set to 0 to silence the menus."], false)
+        case (.controls, 8):
+            return ("TOUCH CONTROLS",
+                    ["Auto-Hide hides the touch buttons when a controller connects, and brings them back when it disconnects.",
+                     "Always Show keeps touch buttons on screen even with a controller connected.",
+                     "Always Hidden removes touch buttons entirely, controller or not.",
+                     "Gameplay stays clean either way."], false)
+        case (.controls, 0):
+            return ("TOUCH LAYOUT EDITOR",
+                    ["Drag buttons where you want them. The D-pad and face buttons move as one group each.",
+                     "Host-blocked buttons are hidden from guests entirely."], false)
+        case (.controls, 6):
+            return ("CONTROLLER TYPE",
+                    ["PlayStation, Xbox, or Keyboard & Mouse. Only the selected type is shown.",
+                     "Button labels change to match your controller."], false)
+        default:
+            return (sectionTitle, ["Select a setting to see what it does."], false)
+        }
+    }
+}
+
+/// One settings row: title-case label left, value right, thin divider,
+/// selected = full white bar with dark text. Label never wraps/clips.
+struct Row<V: View>: View {
+    let label: String; let index: Int
+    @Binding var selected: Int
+    let s: S; let height: CGFloat
+    @ViewBuilder var value: () -> V
+    var action: () -> Void = {}
+    var body: some View {
+        HStack(spacing: s.w(16)) {
+            Text(label).font(s.f(20, selected == index ? .bold : .semibold))
+                .foregroundStyle(selected == index ? Theme.darkText : .white).noWrap()
+            Spacer(minLength: s.w(12))
+            value()
+        }
+        .padding(.horizontal, s.w(14))
+        .frame(height: s.h(height))
+        .background(selected == index ? Color.white : Color.clear)
+        .overlay(alignment: .bottom) {
+            if selected != index { Rectangle().fill(Theme.divider).frame(height: 1) }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if selected != index { selected = index; MenuSounds.shared.play(.moveDown) }
+            else { action() }
+        }
+    }
+}
+
+/// Value with cycle arrows: "1080p60   3 / 4 < >" or "< Auto-Hide >".
+struct CycleText: View {
+    enum Arrows { case trailing, both }
+    let text: String; let s: S; var dark = false; var arrows: Arrows = .trailing
+    var body: some View {
+        HStack(spacing: s.w(10)) {
+            if arrows == .both { arrow("<") }
+            Text(text).font(s.f(20, dark ? .bold : .semibold))
+                .foregroundStyle(dark ? Theme.darkText : Theme.lavender).noWrap()
+            if arrows == .both { arrow(">") } else { arrow("< >") }
+        }
+    }
+    private func arrow(_ t: String) -> some View {
+        Text(t).font(s.f(17)).foregroundStyle(dark ? Theme.darkText : Theme.muted).noWrap()
+    }
+}
+
+/// iPhone-style WiFi: 3 arcs + dot.
+struct WifiIcon: View {
+    let s: S; var dark = false
+    var body: some View {
+        ZStack {
+            ForEach(0..<3, id: \.self) { i in
+                Circle().trim(from: 0.62, to: 0.88)
+                    .stroke(dark ? Theme.darkText : Color.white,
+                            style: StrokeStyle(lineWidth: max(1.2, s.h(2.2)), lineCap: .round))
+                    .frame(width: s.h(CGFloat(10 + i * 9)), height: s.h(CGFloat(10 + i * 9)))
+                    .offset(y: s.h(5))
+            }
+            Circle().fill(dark ? Theme.darkText : Color.white)
+                .frame(width: s.h(4), height: s.h(4)).offset(y: s.h(6))
+        }.frame(width: s.w(30), height: s.h(20))
     }
 }
