@@ -36,7 +36,7 @@ struct StreamView: View {
                         }.buttonStyle(.plain)
                         Spacer()
                         if connected {
-                            Text("\(store.s.quality) · H.265").font(s.hf(16))
+                            Text("\(store.s.quality) · \(store.s.codecName)").font(s.hf(16))
                                 .foregroundStyle(Theme.pink).noWrap()
                                 .padding(.horizontal, s.w(12)).frame(height: s.h(30))
                                 .background(Capsule().fill(Color.black.opacity(0.55)))
@@ -119,7 +119,7 @@ struct StreamView: View {
         status = "Connecting \(store.s.quality)…"
         do {
             try await sharedChiakiBridge.startStream(
-                console: console, quality: store.s.quality, hdr: store.s.hdr)
+                console: console, quality: store.s.quality, hdr: store.s.hdr, codec: store.s.codecName)
             // connected flips on .connected event; video may arrive first
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                 if !failed { connected = true }
