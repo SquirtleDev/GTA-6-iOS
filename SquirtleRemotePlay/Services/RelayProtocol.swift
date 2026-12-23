@@ -37,6 +37,8 @@ struct RelayMessage: Codable, Equatable {
     var ts: Double = Date().timeIntervalSince1970
     var mid: String? = nil      // per-message id, dedupes broker race
     var cand: String? = nil     // media-candidates: encoded ICE-lite list
+    var perm: String? = nil     // approve: "View"/"Control"
+    var lowLat: Bool? = nil     // approve: host Low Latency Mode
 }
 
 struct RelayGuest: Identifiable, Equatable {
@@ -79,14 +81,22 @@ struct RelayQueue: Equatable {
     /// Remove a guest anywhere; promotes next waiting to active.
     /// Returns the newly promoted guest, if any.
     @discardableResult
-    mutating func remove(id: String) -> RelayGuest? {
+    mutating func remove(id: String, autoPromote: Bool = true) -> RelayGuest? {
         pending.removeAll { $0.id == id }
         waiting.removeAll { $0.id == id }
         if active?.id == id {
-            active = waiting.isEmpty ? nil : waiting.removeFirst()
+            active = (autoPromote && !waiting.isEmpty) ? waiting.removeFirst() : nil
             return active
         }
         return nil
+    }
+
+    /// Manual promotion (Auto Next Guest off): next waiting
+    /// becomes active. Returns them, if any.
+    mutating func promoteNext() -> RelayGuest? {
+        guard active == nil, !waiting.isEmpty else { return nil }
+        active = waiting.removeFirst()
+        return active
     }
 
     func isPending(id: String) -> Bool { pending.contains { $0.id == id } }
