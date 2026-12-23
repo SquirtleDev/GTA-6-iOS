@@ -9,7 +9,7 @@ enum Theme {
     static let divider = Color.white.opacity(0.35)
     static let darkText = Color(red: 0.16, green: 0.10, blue: 0.24)
     static func font(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font {
-        .system(size: size, weight: weight, design: .condensed)
+        .system(size: size, weight: weight, width: .condensed)
     }
 }
 
