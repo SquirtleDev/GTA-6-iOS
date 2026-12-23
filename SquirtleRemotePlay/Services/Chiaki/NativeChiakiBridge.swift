@@ -160,6 +160,7 @@ final class NativeChiakiBridge: ChiakiBridge {
 
     func stopStream() {
         srp_stop()
+        controllerInput.guestState = .idle
         controllerInput.stop()
         audioPlayer.stop()
         decoder.reset()
