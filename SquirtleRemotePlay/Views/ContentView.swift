@@ -213,6 +213,7 @@ struct ContentView: View {
         d.paired = keep.paired; d.joinCode = keep.joinCode
         d.dpadCenter = keep.dpadCenter; d.faceCenter = keep.faceCenter
         d.leftStickCenter = keep.leftStickCenter; d.rightStickCenter = keep.rightStickCenter
+        d.buttonPositions = keep.buttonPositions
         store.s = d
         store.micEnabled = true
         MenuSounds.shared.play(.select)
