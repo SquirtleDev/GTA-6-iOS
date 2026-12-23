@@ -405,7 +405,7 @@ final class VideoSampleDecoder {
                           _ sizes: [Int]) -> CMVideoFormatDescription? {
             if index == sets.count {
                 var format: CMVideoFormatDescription?
-                let status: OSStatus
+                var status: OSStatus
                 if isHEVC {
                     // Tag color explicitly: untagged HEVC gets
                     // guessed (601/P3) downstream = green tint.
