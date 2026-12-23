@@ -1,7 +1,8 @@
 import SwiftUI
+import QuartzCore
 
-/// Guest driving screen (relay phase 1): no video yet — that is the
-/// WebRTC phase — but the guest's touch controls are live and relayed
+/// Guest driving screen: live host video (MediaRelay P2P) under
+/// the controls once frames land; touch controls are relayed
 /// to the host's PS5 session. Visuals are IDENTICAL to the host stream
 /// overlay (StreamView.touchOverlay): same TouchLayout centers from
 /// the saved customization, 62pt round buttons, 112pt sticks with
@@ -13,6 +14,7 @@ import SwiftUI
 struct GuestControlView: View {
     @EnvironmentObject var store: SettingsStore
     @ObservedObject var relay = RelayService.shared
+    @ObservedObject var media = MediaRelay.shared
     @Environment(\.dismiss) var dismiss
     @State private var touch = ControllerState.idle
     @State private var pressed: Set<UInt32> = []
@@ -34,7 +36,17 @@ struct GuestControlView: View {
         GeometryReader { g in
             let s = S(g.size)
             ZStack {
-                Backdrop()
+                // Live host video under the controls once frames land;
+                // backdrop only while connecting (never obscures play).
+                if media.guestVideoLive {
+                    Color.black.ignoresSafeArea()
+                    GuestVideoLayerView(aspect: store.s.aspectName)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                } else {
+                    Backdrop()
+                }
                 visuals(g, s).allowsHitTesting(false)
                 TouchTrackerView(config: TouchTrackerConfig(
                     settings: store.s, buttonScale: scale, xbox: xbox,
@@ -71,7 +83,7 @@ struct GuestControlView: View {
     private func statusPill(_ s: S) -> some View {
         let active = relay.guestState == .active
         let title = active ? "YOU HAVE CONTROL" : relay.guestStatusText.uppercased()
-        var sub = active ? "Your inputs drive the host PS5 · video is next phase"
+        var sub = active ? media.guestVideoState
                          : "Waiting on the host — controls go live when approved"
         if let ms = relay.guestLatencyMs { sub += " · relay \(ms) ms" }
         if active { sub += " · sent \(relay.guestInputsSent)" }
@@ -182,5 +194,40 @@ struct GuestControlView: View {
                                  lineWidth: isPressed(.ps) ? 2.5 : 1.5))
         .scaleEffect(isPressed(.ps) ? 0.9 : 1)
         .opacity(isPressed(.ps) ? 1 : opacity)
+    }
+}
+
+/// Guest decode layer (MediaRelay.guestDecoder), same attach logic
+/// as the host StreamHostView, aspect setting honored.
+struct GuestVideoLayerView: UIViewRepresentable {
+    var aspect: String = "16:9"
+    func makeUIView(context: Context) -> GuestVideoHostView {
+        let v = GuestVideoHostView(); v.aspect = aspect; return v
+    }
+    func updateUIView(_ v: GuestVideoHostView, context: Context) {
+        v.aspect = aspect; v.attach()
+    }
+}
+final class GuestVideoHostView: UIView {
+    var aspect: String = "16:9"
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        isOpaque = true
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func layoutSubviews() {
+        super.layoutSubviews(); attach()
+    }
+    func attach() {
+        let layer = MediaRelay.shared.guestDecoder.displayLayer
+        if layer.superlayer !== self.layer { self.layer.addSublayer(layer) }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.frame = bounds
+        layer.videoGravity = aspect == "Fill" ? .resizeAspectFill
+            : aspect == "Stretch" ? .resize : .resizeAspect
+        layer.contentsScale = window?.screen.scale ?? UIScreen.main.scale
+        CATransaction.commit()
     }
 }
