@@ -126,12 +126,12 @@ packets += MediaPacket.fragmentVideo(au: au3, codec: 0, keyframe: false, frameID
     .compactMap { MediaPacket.parseVideo($0) }
 t = 2000.0
 for f in packets { out2 += reasm2.feed(f, now: t); t += 0.001 }
-out2 += reasm2.tick(now: t + 0.2)   // head expires
+out2 += reasm2.tick(now: t + 0.4)   // head expires (jitter wait 0.35)
 check(out2.map(\.frameID) == [10], "lost frame skipped, dependent P dropped")
 check(reasm2.needsKeyframe, "needs keyframe after loss")
 out2 += MediaPacket.fragmentVideo(au: au13, codec: 0, keyframe: true, frameID: 13, ptsMs: 0)
     .compactMap { MediaPacket.parseVideo($0) }
-    .flatMap { reasm2.feed($0, now: t + 0.25) }
+    .flatMap { reasm2.feed($0, now: t + 0.45) }
 check(out2.map(\.frameID) == [10, 13], "keyframe recovers stream")
 
 // Audio downmix: stereo 48k -> mono 24k, values averaged
@@ -153,6 +153,25 @@ let ap = MediaPacket.audioPacket(seq: 42, sampleRate: 24000, pcmMono16: mono)
 let apParsed = MediaPacket.parseAudio(ap)!
 check(apParsed.seq == 42 && apParsed.sampleRate == 24000 && apParsed.pcm == mono,
       "audio packet roundtrip")
+
+
+// FEC: drop one fragment per group, parity recovers the frame
+let fecAU = makeAU(31, size: 20000)
+let fecPackets = MediaPacket.fragmentVideo(au: fecAU, codec: 0, keyframe: true,
+                                           frameID: 40, ptsMs: 0, fecEnabled: true)
+let fecReasm = AUReassembler()
+var fecOut: [AUReassembler.Frame] = []
+var droppedData = 0
+for packet in fecPackets {
+    if let f = MediaPacket.parseVideo(packet) {
+        if f.index % 8 == 3 { droppedData += 1; continue }  // lose 1/group
+        fecOut += fecReasm.feed(f, now: 3000)
+    } else if let f = MediaPacket.parseFEC(packet) {
+        fecOut += fecReasm.feedFEC(f, now: 3000)
+    }
+}
+check(droppedData > 0 && fecOut.count == 1 && fecOut.first?.au == fecAU,
+      "fec recovers one lost fragment per group")
 
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")
 exit(failures == 0 ? 0 : 1)
