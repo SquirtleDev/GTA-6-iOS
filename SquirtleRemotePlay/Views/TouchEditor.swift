@@ -85,9 +85,22 @@ struct TouchEditorView: View {
     }
 
     private func dpad(_ s: S) -> some View {
-        // PS separated petals with filled triangles / Xbox dish — one group.
+        // PS separated petals / Xbox dish cross (preview) — one group.
+        if xbox {
+            return AnyView(ZStack {
+                Circle().fill(Color.black.opacity(0.55))
+                    .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
+                    .frame(width: s.h(160), height: s.h(160))
+                Rectangle().fill(Color(red: 0.16, green: 0.10, blue: 0.24).opacity(0.85))
+                    .frame(width: s.h(52), height: s.h(140))
+                    .overlay(Rectangle().stroke(Color.white.opacity(0.7), lineWidth: 1.5))
+                Rectangle().fill(Color(red: 0.16, green: 0.10, blue: 0.24).opacity(0.85))
+                    .frame(width: s.h(140), height: s.h(52))
+                    .overlay(Rectangle().stroke(Color.white.opacity(0.7), lineWidth: 1.5))
+            }.frame(width: s.h(176), height: s.h(176)).scaleEffect(scale).opacity(opacity))
+        }
         let arrows = ["▲", "▶", "▼", "◀"]
-        return ZStack {
+        return AnyView(ZStack {
             ForEach(0..<4, id: \.self) { i in
                 let a = Double(i) * .pi / 2
                 Text(arrows[i]).font(.system(size: s.h(24), weight: .bold)).foregroundStyle(.white)
@@ -96,7 +109,7 @@ struct TouchEditorView: View {
                     .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
                     .offset(x: CGFloat(sin(a)) * s.h(54), y: CGFloat(-cos(a)) * s.h(54))
             }
-        }.frame(width: s.h(176), height: s.h(176)).scaleEffect(scale).opacity(opacity)
+        }.frame(width: s.h(176), height: s.h(176)).scaleEffect(scale).opacity(opacity))
     }
     private func faceButtons(_ s: S) -> some View {
         let labels = xbox ? ["Y", "B", "A", "X"] : ["△", "○", "✕", "□"]
@@ -181,7 +194,7 @@ struct TouchEditorView: View {
             sliderRow("Button Opacity", $store.s.buttonOpacity, s)
         }
         .padding(.horizontal, s.w(110)).padding(.vertical, s.h(18))
-        .background(RoundedRectangle(cornerRadius: s.h(14)).fill(Color.black.opacity(0.55)))
+        .background(RoundedRectangle(cornerRadius: s.h(14)).fill(Color(red: 0.13, green: 0.07, blue: 0.22).opacity(0.72)))
     }
     private func sliderRow(_ label: String, _ binding: Binding<Double>, _ s: S) -> some View {
         HStack(spacing: s.w(28)) {
