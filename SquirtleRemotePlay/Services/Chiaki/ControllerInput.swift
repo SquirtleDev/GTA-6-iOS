@@ -6,6 +6,7 @@ import GameController
 import CoreHaptics
 #endif
 import UIKit
+import AudioToolbox
 
 /// Physical controller (GameController) + touch overlay -> ControllerState,
 /// and rumble back out (controller haptics, phone haptics fallback).
@@ -175,20 +176,70 @@ final class ControllerInput {
         }
     }
 
+    // Retained generators/engine for the test buzz. A local generator
+    // can deallocate before its delayed impacts fire, and a lone
+    // impact path can be silenced by system haptics settings, so the
+    // test fires EVERY path at once: classic system vibrate,
+    // notification generator, retained heavy impacts, and a retained
+    // CoreHaptics engine with playsHapticsOnly (no audio-session
+    // dependency — the stream's .playback session must not gate it).
+    private var testImpact: UIImpactFeedbackGenerator?
+    private var testNotify: UINotificationFeedbackGenerator?
+    #if canImport(CoreHaptics)
+    private var testEngine: CHHapticEngine?
+    #endif
+
     /// One unmistakable buzz: proves the phone haptics path on connect
-    /// even if the game never sends rumble.
+    /// even if the game never sends rumble. Ignores vibrationStrength
+    /// on purpose — if this is not felt, it is not the slider.
     func testRumble() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.onRumbleLog?("test vibration")
-            let generator = UIImpactFeedbackGenerator(style: .heavy)
-            generator.prepare()
-            for i in 0..<3 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.18) {
-                    generator.impactOccurred(intensity: 1.0)
-                    generator.prepare()
+            #if canImport(CoreHaptics)
+            let caps = CHHapticEngine.capabilitiesForHardware()
+            self.onRumbleLog?("test vibration (strength setting \(String(format: "%.2f", self.vibrationStrength)), haptics supported \(caps.supportsHaptics))")
+            #else
+            self.onRumbleLog?("test vibration (strength setting \(String(format: "%.2f", self.vibrationStrength)))")
+            #endif
+            AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+            let notify = UINotificationFeedbackGenerator()
+            notify.prepare()
+            notify.notificationOccurred(.error)
+            self.testNotify = notify
+            let impact = UIImpactFeedbackGenerator(style: .heavy)
+            impact.prepare()
+            self.testImpact = impact
+            for i in 0..<5 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.22) { [weak self] in
+                    self?.testImpact?.impactOccurred(intensity: 1.0)
+                    self?.testImpact?.prepare()
+                    if i == 2 { AudioServicesPlaySystemSound(kSystemSoundID_Vibrate) }
                 }
             }
+            #if canImport(CoreHaptics)
+            do {
+                if self.testEngine == nil {
+                    let engine = try CHHapticEngine()
+                    engine.playsHapticsOnly = true
+                    engine.isAutoShutdownEnabled = false
+                    self.testEngine = engine
+                }
+                try self.testEngine?.start()
+                let events = (0..<3).map { i in
+                    CHHapticEvent(eventType: .hapticContinuous,
+                                  parameters: [
+                                    CHHapticEventParameter(parameterID: .hapticIntensity, value: 1.0),
+                                    CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.4),
+                                  ],
+                                  relativeTime: Double(i) * 0.3, duration: 0.22)
+                }
+                let pattern = try CHHapticPattern(events: events, parameters: [])
+                let player = try self.testEngine?.makePlayer(with: pattern)
+                try player?.start(atTime: CHHapticTimeImmediate)
+            } catch {
+                self.onRumbleLog?("test vibration CoreHaptics failed: \(error.localizedDescription)")
+            }
+            #endif
         }
     }
 
@@ -210,7 +261,9 @@ final class ControllerInput {
                         CHHapticDynamicParameter(parameterID: .hapticSharpnessControl,
                                                  value: Float(sharpness), relativeTime: 0),
                     ], atTime: CHHapticTimeImmediate)
-                    return
+                    // No return: phone impacts below ALSO fire, so a
+                    // connected-but-silent controller can't swallow
+                    // all vibration.
                 }
             } catch {
                 // fall through to impact generator
@@ -251,6 +304,9 @@ final class ControllerInput {
         }
         stopRumble()
         let engine = try controllerEngine ?? CHHapticEngine()
+        // Haptics must not depend on the audio session: the stream
+        // runs .playback, and a session-gated engine stays silent.
+        engine.playsHapticsOnly = true
         engine.isAutoShutdownEnabled = false
         engine.resetHandler = { [weak self] in
             try? self?.hapticEngine?.start()
