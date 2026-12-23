@@ -37,7 +37,7 @@ jobs:
         run: brew install xcodegen
 
       - name: Generate project (base + chiaki overlay)
-        run: xcodegen generate --spec project.yml --spec project.chiaki.yml
+        run: xcodegen generate --spec project.chiaki.yml
 
       - name: Build unsigned app
         run: |
