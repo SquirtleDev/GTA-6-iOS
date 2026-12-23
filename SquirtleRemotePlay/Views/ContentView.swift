@@ -107,6 +107,20 @@ struct ContentView: View {
             relay.onHostLog = { message in
                 sharedChiakiBridge.onEvent?(.log(message))
             }
+            // Guest media: host forwards raw stream frames/audio to
+            // the approved guest (MediaRelay); guest IDR requests
+            // come back through onIDRRequest.
+            sharedChiakiBridge.onFrameTap = { data, codec in
+                MediaRelay.shared.hostVideoFrame(data, codec: codec)
+            }
+            sharedChiakiBridge.onAudioTap = { data, channels, rate in
+                MediaRelay.shared.hostAudioFrame(data, channels: channels,
+                                                 sampleRate: rate)
+            }
+            MediaRelay.shared.onIDRRequest = {
+                sharedChiakiBridge.requestIDR()
+            }
+            MediaRelay.shared.guestVolume = Float(store.s.gameVolume / 10)
             if !store.s.joinCode.isEmpty { relay.startHosting(code: store.s.joinCode) }
             _ = await sharedChiakiBridge.discover()
         }
