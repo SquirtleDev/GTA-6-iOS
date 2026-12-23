@@ -2,37 +2,45 @@ import SwiftUI
 
 /// Guest driving screen (relay phase 1): no video yet — that is the
 /// WebRTC phase — but the guest's touch controls are live and relayed
-/// to the host's PS5 session. Same layout math + UIKit tracker as the
-/// host stream overlay, so buttons press exactly where drawn.
-/// Blocked buttons (PS/Options/Create per settings) are hidden.
+/// to the host's PS5 session. Visuals are IDENTICAL to the host stream
+/// overlay (StreamView.touchOverlay): same TouchLayout centers from
+/// the saved customization, 62pt round buttons, 112pt sticks with
+/// moving knob, 30pt pills, buttonSize/7 scale, buttonOpacity/10
+/// opacity, PS/Xbox labels. Blocked buttons (PS/Options/Create per
+/// settings) are hidden AND removed from the touch tracker, so an
+/// invisible button can never steal a tap. Status sits bottom-center,
+/// clear of the pill row (the old top-center text overlapped TOUCHPAD).
 struct GuestControlView: View {
     @EnvironmentObject var store: SettingsStore
     @ObservedObject var relay = RelayService.shared
     @Environment(\.dismiss) var dismiss
+    @State private var touch = ControllerState.idle
     @State private var pressed: Set<UInt32> = []
     @State private var pressedPills: Set<String> = []
+    @State private var activeSticks: Set<String> = []
 
     private var xbox: Bool { store.s.controlType == .xbox }
     private var scale: CGFloat { CGFloat(store.s.buttonSize) / 7 }
+    private var opacity: Double { store.s.buttonOpacity / 10 }
+    private var hiddenIDs: Set<String> {
+        var ids: Set<String> = []
+        if store.s.blockPSButton { ids.insert(TouchControlID.ps) }
+        if store.s.blockOptionsButton { ids.insert(TouchControlID.options) }
+        if store.s.blockCaptureButton { ids.insert(TouchControlID.create) }
+        return ids
+    }
 
     var body: some View {
         GeometryReader { g in
             let s = S(g.size)
             ZStack {
                 Backdrop()
-                VStack(spacing: s.h(6)) {
-                    Text(relay.guestState == .active ? "YOU HAVE CONTROL" : relay.guestStatusText)
-                        .font(s.hf(24)).foregroundStyle(.white).noWrap()
-                    Text("Video relay is next phase — your inputs drive the host PS5 now")
-                        .font(s.f(16)).foregroundStyle(Theme.lavender).noWrap()
-                    if let ms = relay.guestLatencyMs {
-                        Text("Relay \(ms) ms").font(s.f(15)).foregroundStyle(Theme.pink).noWrap()
-                    }
-                }.padding(.top, s.h(70)).frame(maxHeight: .infinity, alignment: .top)
                 visuals(g, s).allowsHitTesting(false)
                 TouchTrackerView(config: TouchTrackerConfig(
-                    settings: store.s, buttonScale: scale, xbox: xbox)) { state, bits, pills, _ in
-                    pressed = bits; pressedPills = pills
+                    settings: store.s, buttonScale: scale, xbox: xbox,
+                    hiddenIDs: hiddenIDs)) { state, bits, pills, sticks in
+                    touch = state; pressed = bits
+                    pressedPills = pills; activeSticks = sticks
                     relay.sendGuestInput(state.filtering(
                         blockPS: store.s.blockPSButton,
                         blockOptions: store.s.blockOptionsButton,
@@ -51,70 +59,127 @@ struct GuestControlView: View {
                         Spacer()
                     }
                     Spacer()
+                    statusPill(s)
                 }.padding(.horizontal, s.w(20)).padding(.vertical, s.h(14))
             }
         }.ignoresSafeArea()
         .onDisappear { relay.sendGuestInput(.idle) }
     }
 
-    private func hidden(_ id: String) -> Bool {
-        switch id {
-        case TouchControlID.ps: return store.s.blockPSButton
-        case TouchControlID.options: return store.s.blockOptionsButton
-        case TouchControlID.create: return store.s.blockCaptureButton
-        default: return false
+    /// One clear status line, bottom-center below the PS button —
+    /// never overlapping the pill row or controls.
+    private func statusPill(_ s: S) -> some View {
+        let active = relay.guestState == .active
+        let title = active ? "YOU HAVE CONTROL" : relay.guestStatusText.uppercased()
+        var sub = active ? "Your inputs drive the host PS5 · video is next phase"
+                         : "Waiting on the host — controls go live when approved"
+        if let ms = relay.guestLatencyMs { sub += " · relay \(ms) ms" }
+        return VStack(spacing: s.h(2)) {
+            Text(title).font(s.hf(20))
+                .foregroundStyle(active ? Theme.pink : .white).noWrap()
+            Text(sub).font(s.f(14)).foregroundStyle(Theme.lavender).noWrap()
         }
+        .padding(.horizontal, s.w(22)).padding(.vertical, s.h(8))
+        .background(Capsule().fill(Color.black.opacity(0.6)))
+        .overlay(Capsule().stroke(Color.white.opacity(0.5), lineWidth: 1))
+        .allowsHitTesting(false)
     }
 
+    private func isPressed(_ bit: ChiakiButton) -> Bool { pressed.contains(bit.rawValue) }
+
+    // Identical geometry/labels to StreamView.touchOverlay.
     private func visuals(_ g: GeometryProxy, _ s: S) -> some View {
         let centers = TouchLayout.centers(settings: store.s, size: g.size, xbox: xbox)
         let labels = TouchLayout.pillLabels(xbox: xbox)
-        let round: [(String, String, UInt32)] = [
-            (TouchControlID.dpadUp, "↑", ChiakiButton.dpadUp.rawValue),
-            (TouchControlID.dpadRight, "→", ChiakiButton.dpadRight.rawValue),
-            (TouchControlID.dpadDown, "↓", ChiakiButton.dpadDown.rawValue),
-            (TouchControlID.dpadLeft, "←", ChiakiButton.dpadLeft.rawValue),
-            (TouchControlID.triangle, xbox ? "Y" : "△", ChiakiButton.triangle.rawValue),
-            (TouchControlID.circle, xbox ? "B" : "○", ChiakiButton.circle.rawValue),
-            (TouchControlID.cross, xbox ? "A" : "✕", ChiakiButton.cross.rawValue),
-            (TouchControlID.square, xbox ? "X" : "□", ChiakiButton.square.rawValue),
-            (TouchControlID.ps, "PS", ChiakiButton.ps.rawValue),
-        ]
+        func at(_ id: String) -> CGPoint { centers[id] ?? .zero }
         return ZStack {
-            ForEach(round, id: \.0) { id, label, bit in
-                if !hidden(id), let c = centers[id] {
-                    Text(label).font(s.hf(20))
-                        .foregroundStyle(pressed.contains(bit) ? .black : .white)
-                        .frame(width: s.h(62 * scale), height: s.h(62 * scale))
-                        .background(Circle().fill(pressed.contains(bit)
-                            ? Theme.pink : Color.black.opacity(0.45)))
-                        .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
-                        .position(c)
-                }
-            }
             ForEach([TouchControlID.l2, TouchControlID.l1, TouchControlID.create,
                      TouchControlID.touchpad, TouchControlID.options,
                      TouchControlID.r1, TouchControlID.r2], id: \.self) { id in
-                if !hidden(id), let c = centers[id], let label = labels[id] {
-                    Text(label).font(s.hf(16))
-                        .foregroundStyle(pressedPills.contains(label) ? .black : .white)
-                        .padding(.horizontal, s.w(22)).frame(height: s.h(36 * scale))
-                        .background(Capsule().fill(pressedPills.contains(label)
-                            ? Theme.pink : Color.black.opacity(0.45)))
-                        .overlay(Capsule().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
-                        .position(c)
+                if !hiddenIDs.contains(id) {
+                    triggerPill(labels[id]!, s).position(at(id))
                 }
             }
-            ForEach([TouchControlID.leftStick, TouchControlID.rightStick], id: \.self) { id in
-                if let c = centers[id] {
-                    Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5)
-                        .background(Circle().fill(Color.black.opacity(0.35)))
-                        .frame(width: s.h(112 * scale), height: s.h(112 * scale))
-                        .overlay(Text(id == TouchControlID.leftStick ? "L3" : "R3")
-                            .font(s.hf(16)).foregroundStyle(.white))
-                        .position(c)
-                }
+            ForEach(Array(zip([TouchControlID.dpadUp, TouchControlID.dpadRight,
+                               TouchControlID.dpadDown, TouchControlID.dpadLeft],
+                              [ChiakiButton.dpadUp, .dpadRight, .dpadDown, .dpadLeft])), id: \.0) { id, bit in
+                let arrow = [TouchControlID.dpadUp: "▲", TouchControlID.dpadRight: "▶",
+                             TouchControlID.dpadDown: "▼", TouchControlID.dpadLeft: "◀"][id]!
+                roundButton(arrow, bit, s, fontSize: 24)
+                    .scaleEffect(scale).opacity(isPressed(bit) ? 1 : opacity)
+                    .position(at(id))
+            }
+            ForEach(Array(zip([TouchControlID.triangle, TouchControlID.circle,
+                               TouchControlID.cross, TouchControlID.square],
+                              [ChiakiButton.triangle, .circle, .cross, .square])), id: \.0) { id, bit in
+                let label = xbox
+                    ? [TouchControlID.triangle: "Y", TouchControlID.circle: "B",
+                       TouchControlID.cross: "A", TouchControlID.square: "X"][id]!
+                    : [TouchControlID.triangle: "△", TouchControlID.circle: "○",
+                       TouchControlID.cross: "✕", TouchControlID.square: "□"][id]!
+                roundButton(label, bit, s, fontSize: 28)
+                    .scaleEffect(scale).opacity(isPressed(bit) ? 1 : opacity)
+                    .position(at(id))
+            }
+            stick(s, left: true, label: xbox ? "LS" : "L3").position(at(TouchControlID.leftStick))
+            stick(s, left: false, label: xbox ? "RS" : "R3").position(at(TouchControlID.rightStick))
+            if !hiddenIDs.contains(TouchControlID.ps) {
+                psButton(s).position(at(TouchControlID.ps))
             }
         }
+    }
+
+    private func triggerPill(_ t: String, _ s: S) -> some View {
+        let down = pressedPills.contains(t)
+        return Text(t).font(s.hf(17)).foregroundStyle(down ? .black : .white).noWrap()
+            .padding(.horizontal, s.w(22)).frame(height: s.h(30))
+            .background(Capsule().fill(down ? Theme.pink : Color.black.opacity(0.5)))
+            .overlay(Capsule().stroke(Color.white.opacity(down ? 1 : 0.8), lineWidth: down ? 2.5 : 1.5))
+            .scaleEffect(down ? 0.92 : 1)
+            .opacity(down ? 1 : opacity)
+    }
+
+    private func roundButton(_ label: String, _ bit: ChiakiButton, _ s: S,
+                             fontSize: CGFloat) -> some View {
+        let down = isPressed(bit)
+        return Text(label).font(.system(size: s.h(fontSize), weight: .bold))
+            .foregroundStyle(down ? .black : .white)
+            .frame(width: s.h(62), height: s.h(62))
+            .background(Circle().fill(down ? Theme.pink : Color.black.opacity(0.55)))
+            .overlay(Circle().stroke(Color.white.opacity(down ? 1 : 0.8), lineWidth: down ? 2.5 : 1.5))
+            .scaleEffect(down ? 0.9 : 1)
+    }
+
+    private func stick(_ s: S, left: Bool, label: String) -> some View {
+        let vx = left ? touch.leftX : touch.rightX
+        let vy = left ? touch.leftY : touch.rightY
+        return ZStack {
+            Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5)
+                .frame(width: s.h(112), height: s.h(112))
+            Circle().fill(activeSticks.contains(label) ? Theme.pink.opacity(0.85) : Color.black.opacity(0.5))
+                .frame(width: s.h(62), height: s.h(62))
+                .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
+                .offset(x: CGFloat(vx) / 32767 * s.h(25),
+                        y: CGFloat(vy) / 32767 * s.h(25))
+            Text(label).font(s.hf(17)).foregroundStyle(.white).noWrap()
+        }.scaleEffect(scale).opacity(opacity)
+    }
+
+    private func psButton(_ s: S) -> some View {
+        Group {
+            if !xbox, let url = Bundle.main.url(forResource: "ps-logo", withExtension: "png"),
+               let img = UIImage(contentsOfFile: url.path) {
+                Image(uiImage: img).resizable().scaledToFit()
+                    .frame(width: s.h(40), height: s.h(32))
+            } else {
+                Text("XBOX").font(s.hf(15)).foregroundStyle(.white).noWrap()
+            }
+        }
+        .frame(width: s.h(62), height: s.h(62))
+        .background(Circle().fill(isPressed(.ps) ? Theme.pink : Color.black.opacity(0.55)))
+        .overlay(Circle().stroke(Color.white.opacity(isPressed(.ps) ? 1 : 0.8),
+                                 lineWidth: isPressed(.ps) ? 2.5 : 1.5))
+        .scaleEffect(isPressed(.ps) ? 0.9 : 1)
+        .opacity(isPressed(.ps) ? 1 : opacity)
     }
 }
