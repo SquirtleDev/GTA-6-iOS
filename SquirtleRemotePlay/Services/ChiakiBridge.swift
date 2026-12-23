@@ -122,6 +122,10 @@ protocol ChiakiBridge: AnyObject {
     /// Called on chiaki threads.
     var onFrameTap: ((Data, Int) -> Void)? { get set }
     var onAudioTap: ((Data, Int, Int) -> Void)? { get set }
+    /// Guest forwarding gate: taps fire ONLY while an approved
+    /// guest is active. Off (the normal solo stream) the video/
+    /// audio callbacks do zero relay work per frame.
+    var forwardingEnabled: Bool { get set }
     /// LAN discovery (UDP broadcast, PS5 9302 / PS4 987). Empty in stub.
     func discover() async -> [PS5Console]
     /// Pair with the 8-digit Link Device code (Remote Play on; PIN used
@@ -162,6 +166,7 @@ final class StubChiakiBridge: ChiakiBridge {
     var onEvent: ((StreamEvent) -> Void)?
     var onFrameTap: ((Data, Int) -> Void)?
     var onAudioTap: ((Data, Int, Int) -> Void)?
+    var forwardingEnabled = false
     func discover() async -> [PS5Console] { [] }
     func pair(console: PS5Console, pin: String, psnAccountID: Data?) async throws {
         onEvent?(.notImplemented); throw ChiakiError.notLinked
