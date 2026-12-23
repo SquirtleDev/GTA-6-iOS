@@ -35,10 +35,4 @@ targets:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) CHIAKI_NATIVE_LINKED"
         HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Native/ChiakiNative/include"
         LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Native/build/OS64 $(SRCROOT)/Native/deps/OS64/lib"
-        OTHER_LDFLAGS: "$(inherited) -lsrpchiaki -lopus -lcrypto"
-    dependencies:
-      - sdk: VideoToolbox.framework
-      - sdk: AVFoundation.framework
-      - sdk: GameController.framework
-      - sdk: CoreHaptics.framework
-      - sdk: Security.framework
+        OTHER_LDFLAGS: "$(inherited) -lsrpchiaki -lopus -lcrypto -framework VideoToolbox -framework AVFoundation -framework GameController -framework CoreHaptics -framework Security"
