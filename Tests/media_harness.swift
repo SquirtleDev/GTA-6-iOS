@@ -173,5 +173,13 @@ for packet in fecPackets {
 check(droppedData > 0 && fecOut.count == 1 && fecOut.first?.au == fecAU,
       "fec recovers one lost fragment per group")
 
+// Rumble packet roundtrip (guest vibration forwarding)
+let rp = MediaPacket.rumblePacket(seq: 77, left: 200, right: 90)
+let rpParsed = MediaPacket.parseRumble(rp)!
+check(rpParsed.seq == 77 && rpParsed.left == 200 && rpParsed.right == 90,
+      "rumble packet roundtrip")
+check(MediaPacket.parseRumble(Data([8, 0, 1])) == nil, "short rumble rejected")
+check(MediaPacket.parseRumble(ap) == nil, "audio packet not rumble")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")
 exit(failures == 0 ? 0 : 1)
