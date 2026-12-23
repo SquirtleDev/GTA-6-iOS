@@ -10,13 +10,18 @@ struct AppSettings: Codable, Equatable {
     var quality = "1080p60"
     /// Real enhancement (FrameEnhancer). Defaults:
     /// upscale MetalFX (best iOS upscaler, user-set 2026-12-23),
-    /// framegen Off, target 120, motion vectors Off,
+    /// framegen Optical Flow · 120 (best iOS framegen, user-set
+    /// 2026-12-23), target 120, motion vectors Off,
     /// auto-disable if slow On.
-    var upscale = "MetalFX"; var frameGen = "Off"
+    var upscale = "MetalFX"; var frameGen = "Optical Flow · 120"
     /// One-time migration marker: saves from before MetalFX became
     /// the default carry upscale="Sharp" (the old default); flip
     /// those to MetalFX once, then respect whatever the user picks.
     var upscaleMetalFXDefault: Bool? = nil
+    /// Same for framegen: saves from before Optical Flow became
+    /// the default carry frameGen="Off" (or the old placeholder);
+    /// flip those to Optical Flow · 120 once.
+    var frameGenOpticalDefault: Bool? = nil
     var frameGenTarget: Int? = nil
     var frameGenTargetValue: Int { frameGenTarget ?? 120 }
     var motionVectors: Bool? = nil
@@ -103,9 +108,16 @@ enum PreviewSeed {
         } else if let d = UserDefaults.standard.data(forKey: key),
            var v = try? JSONDecoder().decode(AppSettings.self, from: d) {
             // Pre-real-framegen saves carry the placeholder
-            // "Motion · 120"; remembered default is Off.
-            if v.frameGenTarget == nil && v.frameGen != "Off" {
-                v.frameGen = "Off"; v.frameGenTarget = 120
+            // "Motion · 120" (frameGenTarget still nil); saves
+            // from before Optical Flow became the default carry
+            // frameGen="Off". Flip both to the new default once,
+            // then respect whatever the user picks.
+            if v.frameGenOpticalDefault == nil {
+                if v.frameGen == "Off" || v.frameGenTarget == nil {
+                    v.frameGen = "Optical Flow · 120"
+                    if v.frameGenTarget == nil { v.frameGenTarget = 120 }
+                }
+                v.frameGenOpticalDefault = true
             }
             if v.upscaleMetalFXDefault == nil {
                 if v.upscale == "Sharp" { v.upscale = "MetalFX" }
