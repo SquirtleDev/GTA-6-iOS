@@ -16,8 +16,8 @@ targets:
         LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Native/build/OS64 $(SRCROOT)/Native/deps/OS64/lib"
         OTHER_LDFLAGS: "$(inherited) -lsrpchiaki -lopus -lcrypto"
     dependencies:
-      - framework: VideoToolbox.framework
-      - framework: AVFoundation.framework
-      - framework: GameController.framework
-      - framework: CoreHaptics.framework
-      - framework: Security.framework
+      - sdk: VideoToolbox.framework
+      - sdk: AVFoundation.framework
+      - sdk: GameController.framework
+      - sdk: CoreHaptics.framework
+      - sdk: Security.framework
