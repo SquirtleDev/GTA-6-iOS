@@ -4,6 +4,8 @@ import CoreMedia
 import VideoToolbox
 import UIKit
 import QuartzCore
+import CoreImage
+import Photos
 
 /// Annex-B (H.264/H.265) -> AVSampleBufferDisplayLayer decode path.
 ///
@@ -39,6 +41,100 @@ final class VideoSampleDecoder {
     private var lastSeenSubmitted = 0
     private var lastOutputAt = 0.0
     private var appliedConfig: EnhanceConfig?
+    /// PiP renders the plain display layer only (Metal layer
+    /// cannot go PiP): while PiP is up, enhancement is bypassed
+    /// and frames enqueue to displayLayer; restored after.
+    private(set) var pipActive = false
+    func setPiPActive(_ active: Bool) {
+        guard pipActive != active else { return }
+        pipActive = active
+        appliedConfig = nil
+        refreshEnhanceConfig()
+        syncLayerVisibility()
+        onLog?(active ? "PiP on — plain path for PiP window"
+                      : "PiP off — enhancement restored")
+    }
+    /// Screenshot: enhancer's latest decoded buffer when
+    /// available; on the plain path, queue capture of the next
+    /// keyframe (caller requests IDR so it lands immediately)
+    /// and decode that one frame with VT.
+    private var screenshotWaiters: [(UIImage?) -> Void] = []
+    func captureScreenshot(requestIDR: @escaping () -> Void,
+                           completion: @escaping (UIImage?) -> Void) {
+        if let buffer = enhancer.latestBuffer, enhancer.active,
+           let image = Self.image(from: buffer) {
+            completion(image); return
+        }
+        screenshotWaiters.append(completion)
+        requestIDR()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self, !self.screenshotWaiters.isEmpty else { return }
+            let waiters = self.screenshotWaiters
+            self.screenshotWaiters = []
+            waiters.forEach { $0(nil) }
+        }
+    }
+    private func fulfillScreenshot(sample: CMSampleBuffer,
+                                   format: CMVideoFormatDescription) {
+        guard !screenshotWaiters.isEmpty else { return }
+        let waiters = screenshotWaiters
+        screenshotWaiters = []
+        let image = Self.decodeOneFrame(sample: sample, format: format)
+            .flatMap { Self.image(from: $0) }
+        DispatchQueue.main.async { waiters.forEach { $0(image) } }
+    }
+    private static func decodeOneFrame(sample: CMSampleBuffer,
+                                       format: CMVideoFormatDescription) -> CVPixelBuffer? {
+        var session: VTDecompressionSession?
+        let attrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String:
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        ]
+        guard VTDecompressionSessionCreate(
+            allocator: kCFAllocatorDefault, formatDescription: format,
+            decoderSpecification: nil,
+            imageBufferAttributes: attrs as CFDictionary,
+            outputCallback: nil, decompressionSessionOut: &session) == noErr,
+            let session else { return nil }
+        defer { VTDecompressionSessionInvalidate(session) }
+        var out: CVPixelBuffer?
+        var flags = VTDecodeInfoFlags()
+        // Synchronous decode (no async flag): callback fires
+        // before return for a keyframe.
+        let status = VTDecompressionSessionDecodeFrame(
+            session, sampleBuffer: sample, flags: [],
+            infoFlagsOut: &flags) { status, _, imageBuffer, _, _ in
+                if status == noErr { out = imageBuffer }
+            }
+        return status == noErr ? out : nil
+    }
+    private static let ciContext = CIContext()
+    static func image(from buffer: CVPixelBuffer) -> UIImage? {
+        let ci = CIImage(cvPixelBuffer: buffer)
+        guard let cg = ciContext.createCGImage(ci, from: ci.extent) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+    /// Save to Photos (add-only permission). Completion on main
+    /// with success + human-readable result for the UI pill/log.
+    static func saveToPhotos(_ image: UIImage,
+                             completion: @escaping (Bool, String) -> Void) {
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                DispatchQueue.main.async {
+                    completion(false, "Photos permission denied — enable in iPhone Settings")
+                }
+                return
+            }
+            PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.creationRequestForAsset(from: image)
+            } completionHandler: { ok, error in
+                DispatchQueue.main.async {
+                    completion(ok, ok ? "Screenshot saved to Photos"
+                                      : "Save failed: \(error?.localizedDescription ?? "unknown")")
+                }
+            }
+        }
+    }
     /// Set from the VT callback thread on async decode error;
     /// consumed on the enqueue thread (never invalidate a VT
     /// session from inside its own callback).
@@ -134,7 +230,8 @@ final class VideoSampleDecoder {
     /// otherwise re-enabling after auto-disable reuses the
     /// dead session and freezes again.
     private func refreshEnhanceConfig() {
-        let config = EnhanceConfig.current()
+        var config = EnhanceConfig.current()
+        if pipActive { config.upscale = "Off"; config.frameGen = "Off" }
         if config != appliedConfig {
             appliedConfig = config
             if let vtSession { VTDecompressionSessionInvalidate(vtSession) }
@@ -321,6 +418,7 @@ final class VideoSampleDecoder {
             inputDelayCompensation = EnhanceConfig.inputDelayCompensation()
         }
         syncLayerVisibility()
+        if isKeyframe { fulfillScreenshot(sample: sample, format: format) }
         if vtFailed {
             // Fell back to the plain layer mid-stream: it has no
             // reference frames, so only a keyframe can start it.
@@ -352,7 +450,8 @@ final class VideoSampleDecoder {
 
     private var vtConsecutiveFailures = 0
     private func decodeEnhanced(_ sample: CMSampleBuffer,
-                                format: CMVideoFormatDescription) -> Bool {
+                                format: CMVideoFormatDescription,
+                                isKeyframe: Bool) -> Bool {
         if vtSession == nil || vtFormat == nil ||
             !CMFormatDescriptionEqual(vtFormat!, otherFormatDescription: format) {
             if let vtSession { VTDecompressionSessionInvalidate(vtSession) }
