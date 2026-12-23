@@ -85,6 +85,23 @@ enum PairedHostStore {
         return nil
     }
 
+    /// Any saved paired console (for Connect after relaunch).
+    static func loadAny() -> PairedHost? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var items: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &items) == errSecSuccess,
+              let datas = items as? [Data] else { return nil }
+        for d in datas {
+            if let h = try? JSONDecoder().decode(PairedHost.self, from: d) { return h }
+        }
+        return nil
+    }
+
     static func delete(consoleID: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
