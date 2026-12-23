@@ -13,6 +13,8 @@
 #include "srp_chiaki.h"
 
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -499,10 +501,15 @@ static void discovery_service_cb(ChiakiDiscoveryHost *hosts, size_t hosts_count,
 {
 	discovery_collect *collect = (discovery_collect *)user;
 	pthread_mutex_lock(&collect->lock);
-	collect->count = 0;
 	for(size_t i = 0; i < hosts_count && collect->count < SRP_DISCOVERY_MAX_HOSTS; i++) {
 		ChiakiDiscoveryHost *h = &hosts[i];
 		if(!h->host_addr)
+			continue;
+		bool dup = false;
+		for(int j = 0; j < collect->count; j++)
+			if(strcmp(collect->hosts[j].addr, h->host_addr) == 0)
+				dup = true;
+		if(dup)
 			continue;
 		srp_host *out = &collect->hosts[collect->count++];
 		memset(out, 0, sizeof(*out));
@@ -516,6 +523,43 @@ static void discovery_service_cb(ChiakiDiscoveryHost *hosts, size_t hosts_count,
 	pthread_mutex_unlock(&collect->lock);
 }
 
+/* One discovery service per send address, in parallel. Chiaki only
+ * sends the PS5 SRCH to send_addr (extra broadcast_addrs are PS4-only),
+ * and iOS/routers commonly drop the limited broadcast 255.255.255.255,
+ * so each interface's directed broadcast (e.g. 192.168.1.255) must be
+ * a send_addr of its own service or the PS5 never hears us. */
+typedef struct {
+	struct sockaddr_storage addr;
+	int timeout_ms;
+	discovery_collect *collect;
+} discovery_job;
+
+static void *discovery_thread(void *arg)
+{
+	discovery_job *job = (discovery_job *)arg;
+	ChiakiDiscoveryServiceOptions options;
+	memset(&options, 0, sizeof(options));
+	options.hosts_max = SRP_DISCOVERY_MAX_HOSTS;
+	options.host_drop_pings = 16;
+	options.ping_ms = 400;
+	options.ping_initial_ms = 50;
+	options.send_addr = &job->addr;
+	options.send_addr_size = sizeof(struct sockaddr_in);
+	options.broadcast_addrs = NULL;
+	options.broadcast_num = 0;
+	options.send_host = NULL;
+	options.cb = discovery_service_cb;
+	options.cb_user = job->collect;
+	ChiakiDiscoveryService service;
+	if(chiaki_discovery_service_init(&service, &options, shared_log()) != CHIAKI_ERR_SUCCESS)
+		return NULL;
+	struct timespec ts = { job->timeout_ms / 1000,
+	                       (long)(job->timeout_ms % 1000) * 1000000L };
+	nanosleep(&ts, NULL);
+	chiaki_discovery_service_fini(&service);
+	return NULL;
+}
+
 int srp_discover(int timeout_ms, void (*cb)(const srp_host *, void *), void *user)
 {
 	if(!cb || timeout_ms <= 0)
@@ -523,55 +567,72 @@ int srp_discover(int timeout_ms, void (*cb)(const srp_host *, void *), void *use
 	if(!ensure_lib_init())
 		return SRP_ERR_CHIAKI;
 
-	/* Broadcast to 255.255.255.255; the discovery service sends SRCH to
-	 * both the PS4 (987) and PS5 (9302) ports with their protocol
-	 * versions. Per-interface broadcast addrs can be added later if a
-	 * network drops the limited broadcast (documented in CHIAKI.md). */
-	struct sockaddr_storage send_addr;
-	memset(&send_addr, 0, sizeof(send_addr));
-	struct sockaddr_in *sin = (struct sockaddr_in *)&send_addr;
+	/* Collect send addresses: limited broadcast + every up, non-loopback
+	 * IPv4 interface's directed broadcast. */
+	struct sockaddr_storage addrs[8];
+	int naddrs = 0;
+	memset(addrs, 0, sizeof(addrs));
+	struct sockaddr_in *sin = (struct sockaddr_in *)&addrs[naddrs++];
 	sin->sin_family = AF_INET;
 	sin->sin_addr.s_addr = htonl(INADDR_BROADCAST);
+	struct ifaddrs *ifas = NULL;
+	if(getifaddrs(&ifas) == 0) {
+		for(struct ifaddrs *ifa = ifas; ifa && naddrs < 8; ifa = ifa->ifa_next) {
+			if(!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET)
+				continue;
+			if(!(ifa->ifa_flags & IFF_UP) || (ifa->ifa_flags & IFF_LOOPBACK))
+				continue;
+			struct sockaddr_in *b = (struct sockaddr_in *)ifa->ifa_broadaddr;
+			if(!b || b->sin_addr.s_addr == 0 ||
+			   b->sin_addr.s_addr == htonl(INADDR_BROADCAST))
+				continue;
+			bool dup = false;
+			for(int i = 0; i < naddrs; i++)
+				if(((struct sockaddr_in *)&addrs[i])->sin_addr.s_addr == b->sin_addr.s_addr)
+					dup = true;
+			if(dup)
+				continue;
+			struct sockaddr_in *dst = (struct sockaddr_in *)&addrs[naddrs++];
+			dst->sin_family = AF_INET;
+			dst->sin_addr = b->sin_addr;
+		}
+		freeifaddrs(ifas);
+	}
 
 	discovery_collect collect;
 	pthread_mutex_init(&collect.lock, NULL);
 	collect.count = 0;
-
-	ChiakiDiscoveryServiceOptions options;
-	memset(&options, 0, sizeof(options));
-	options.hosts_max = SRP_DISCOVERY_MAX_HOSTS;
-	options.host_drop_pings = 8;
-	options.ping_ms = 500;
-	options.ping_initial_ms = 100;
-	options.send_addr = &send_addr;
-	options.send_addr_size = sizeof(struct sockaddr_in);
-	options.broadcast_addrs = NULL;
-	options.broadcast_num = 0;
-	options.send_host = NULL;
-	options.cb = discovery_service_cb;
-	options.cb_user = &collect;
-
-	ChiakiDiscoveryService service;
-	ChiakiErrorCode err = chiaki_discovery_service_init(&service, &options,
-	                                                    shared_log());
-	if(err != CHIAKI_ERR_SUCCESS) {
+	discovery_job jobs[8];
+	pthread_t threads[8];
+	int spawned = 0;
+	for(int i = 0; i < naddrs; i++) {
+		jobs[i].addr = addrs[i];
+		jobs[i].timeout_ms = timeout_ms;
+		jobs[i].collect = &collect;
+		if(pthread_create(&threads[spawned], NULL, discovery_thread, &jobs[i]) == 0)
+			spawned++;
+	}
+	if(spawned == 0) {
 		pthread_mutex_destroy(&collect.lock);
 		return SRP_ERR_CHIAKI;
 	}
-
-	struct timespec ts = { timeout_ms / 1000,
-	                       (long)(timeout_ms % 1000) * 1000000L };
-	nanosleep(&ts, NULL);
+	for(int i = 0; i < spawned; i++)
+		pthread_join(threads[i], NULL);
 
 	pthread_mutex_lock(&collect.lock);
 	srp_host snapshot[SRP_DISCOVERY_MAX_HOSTS];
-	int count = collect.count;
-	memcpy(snapshot, collect.hosts, sizeof(srp_host) * (size_t)count);
+	int count = 0;
+	/* Dedupe by addr (same console answers on several broadcasts). */
+	for(int i = 0; i < collect.count; i++) {
+		bool dup = false;
+		for(int j = 0; j < count; j++)
+			if(strcmp(snapshot[j].addr, collect.hosts[i].addr) == 0)
+				dup = true;
+		if(!dup)
+			snapshot[count++] = collect.hosts[i];
+	}
 	pthread_mutex_unlock(&collect.lock);
-
-	chiaki_discovery_service_fini(&service);
 	pthread_mutex_destroy(&collect.lock);
-
 	for(int i = 0; i < count; i++)
 		cb(&snapshot[i], user);
 	return count;
