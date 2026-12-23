@@ -74,6 +74,7 @@ struct GuestControlView: View {
         var sub = active ? "Your inputs drive the host PS5 · video is next phase"
                          : "Waiting on the host — controls go live when approved"
         if let ms = relay.guestLatencyMs { sub += " · relay \(ms) ms" }
+        if active { sub += " · sent \(relay.guestInputsSent)" }
         return VStack(spacing: s.h(2)) {
             Text(title).font(s.hf(20))
                 .foregroundStyle(active ? Theme.pink : .white).noWrap()
