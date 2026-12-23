@@ -8,3 +8,9 @@ xcuserdata/
 SquirtleRemotePlay/Resources/backdrop.jpg
 SquirtleRemotePlay/Resources/ps-logo.png
 SquirtleRemotePlay/Resources/Sounds/*.wav
+# Chiaki native build outputs (scripts/fetch-chiaki.sh, build-chiaki-ios.sh)
+Native/vendor/
+Native/deps/
+Native/build/
+SquirtleRemotePlay/Resources/popup-backdrop.jpg
+SquirtleRemotePlay/Resources/gameplay.jpg
