@@ -10,28 +10,65 @@ enum Popup: Identifiable {
     var id: Int { hashValue }
 }
 
-/// Settings shell: exact backdrop, SETTINGS, slanted tabs with L1/R1,
-/// left list + right description, page count, PS footer prompts.
+/// Settings shell, 1:1 with the approved previews (1170x658 design canvas,
+/// scaled by `S`): exact backdrop, SETTINGS, slanted tabs with L1/R1,
+/// section title, left list + scrollbar, right description panel, page
+/// count bottom-left, per-tab PS footer prompts bottom-right.
 /// Finger tap/scroll everywhere; controller L1/R1 switches tabs.
 /// Settings persist; last tab is NOT remembered (always starts on Guest).
 struct ContentView: View {
     @EnvironmentObject var store: SettingsStore
-    @State private var tab: Tab = .guest
+    @State private var tab: Tab
     @State private var popup: Popup?
-    @State private var showTouchEditor = false
-    @State private var showScheme = false
+    @State private var showTouchEditor: Bool
+    @State private var showScheme: Bool
+    @State private var showWatch: Bool
+
+    init() {
+        // Preview-seed screens for simulator screenshots (see PreviewSeed).
+        switch PreviewSeed.screen {
+        case "video": _tab = State(initialValue: .video)
+        case "controller": _tab = State(initialValue: .controller)
+        case "audio": _tab = State(initialValue: .audio)
+        case "controls", "scheme", "scheme-xbox", "scheme-kbm":
+            _tab = State(initialValue: .controls)
+        case "host": _tab = State(initialValue: .host)
+        default: _tab = State(initialValue: .guest)
+        }
+        switch PreviewSeed.screen {
+        case "pairing": _popup = State(initialValue: .pairing)
+        case "join-code": _popup = State(initialValue: .joinCode)
+        case "guest-request": _popup = State(initialValue: .guestRequest)
+        case "session-ended": _popup = State(initialValue: .sessionEnded)
+        case "times-up": _popup = State(initialValue: .timesUp)
+        default: _popup = State(initialValue: nil)
+        }
+        _showTouchEditor = State(initialValue:
+            PreviewSeed.screen == "touch-editor" || PreviewSeed.screen == "touch-editor-xbox")
+        _showScheme = State(initialValue:
+            PreviewSeed.screen?.hasPrefix("scheme") == true)
+        _showWatch = State(initialValue: PreviewSeed.screen == "watch")
+    }
 
     var body: some View {
-        ZStack {
-            Backdrop()
-            VStack(alignment: .leading, spacing: 10) {
-                Text("SETTINGS").font(Theme.font(30, .bold)).foregroundStyle(.white)
-                tabBar
-                TabContent(tab: tab, popup: $popup,
-                           showTouchEditor: $showTouchEditor, showScheme: $showScheme)
-                footer
-            }.padding(.horizontal, 36).padding(.vertical, 20)
+        GeometryReader { g in
+            let s = S(g.size)
+            ZStack {
+                Backdrop()
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("SETTINGS").font(s.f(27, .bold)).foregroundStyle(.white).noWrap()
+                        .padding(.top, s.h(14))
+                    tabBar(s).padding(.top, s.h(7))
+                    TabContent(tab: tab, s: s, popup: $popup,
+                               showTouchEditor: $showTouchEditor, showScheme: $showScheme,
+                               showWatch: $showWatch)
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, s.w(21))
+                footer(s)
+            }
         }
+        .ignoresSafeArea()
         .fullScreenCover(item: $popup) { p in
             PopupView(kind: p).environmentObject(store)
         }
@@ -41,22 +78,30 @@ struct ContentView: View {
         .fullScreenCover(isPresented: $showScheme) {
             ControlSchemeView().environmentObject(store)
         }
+        .fullScreenCover(isPresented: $showWatch) {
+            WatchFullscreenView()
+        }
         .onChange(of: store.s.menuSoundVolume) { _, v in MenuSounds.shared.volume = Float(v / 10) }
         .onChange(of: store.s.menuHaptics) { _, v in MenuSounds.shared.hapticsScale = CGFloat(v / 10) }
     }
 
-    private var tabBar: some View {
-        HStack(spacing: 6) { // tight gaps, reference fill, never clear
-            ShoulderChip(label: "L1").onTapGesture { stepTab(-1) }
+    private func tabBar(_ s: S) -> some View {
+        HStack(spacing: s.w(3)) { // tight gaps, reference fill, never clear
+            ShoulderChip(label: "L1", s: s).onTapGesture { stepTab(-1) }
             ForEach(Tab.allCases, id: \.self) { t in
                 Text(t.rawValue)
-                    .font(Theme.font(16, .bold))
+                    .font(s.f(15, .bold))
                     .foregroundStyle(t == tab ? Theme.darkText : .white)
-                    .padding(.horizontal, 22).padding(.vertical, 7)
-                    .background(Parallelogram().fill(t == tab ? Color.white : Theme.tabFill))
+                    .noWrap()
+                    .padding(.horizontal, s.w(11))
+                    .frame(height: s.h(18))
+                    .background(Parallelogram(slant: s.w(6))
+                        .fill(t == tab ? Color.white : Theme.tabFill))
+                    .overlay(Parallelogram(slant: s.w(6))
+                        .stroke(t == tab ? Color.clear : Color.white.opacity(0.55), lineWidth: 1))
                     .onTapGesture { if t != tab { tab = t; MenuSounds.shared.play(.tab) } }
             }
-            ShoulderChip(label: "R1").onTapGesture { stepTab(1) }
+            ShoulderChip(label: "R1", s: s).onTapGesture { stepTab(1) }
             Spacer()
         }
     }
@@ -66,13 +111,127 @@ struct ContentView: View {
         tab = all[(i + d + all.count) % all.count]
         MenuSounds.shared.play(.tab)
     }
-    private var footer: some View {
-        HStack {
-            Text("\((Tab.allCases.firstIndex(of: tab) ?? 0) + 1)/\(Tab.allCases.count)")
-                .font(Theme.font(15)).foregroundStyle(Theme.muted)
+
+    private func footer(_ s: S) -> some View {
+        VStack {
             Spacer()
-            FooterPrompt(label: "SELECT", symbol: "✕")
-            FooterPrompt(label: "BACK", symbol: "○") { MenuSounds.shared.play(.backExit) }
+            HStack(alignment: .bottom) {
+                Text("\((Tab.allCases.firstIndex(of: tab) ?? 0) + 1) / \(Tab.allCases.count)")
+                    .font(s.f(16)).foregroundStyle(Theme.lavender).noWrap()
+                Spacer()
+                HStack(spacing: s.w(28)) { footerPrompts(s) }
+            }
+            .padding(.leading, s.w(21)).padding(.trailing, s.w(21))
+            .padding(.bottom, s.h(14))
         }
+    }
+
+    @ViewBuilder private func footerPrompts(_ s: S) -> some View {
+        switch tab {
+        case .guest:
+            FooterPrompt(label: "JOIN", symbol: "✕", s: s) {
+                MenuSounds.shared.play(.select); popup = .joinCode
+            }
+            FooterPrompt(label: "BACK", symbol: "○", s: s) { MenuSounds.shared.play(.backExit) }
+        case .video, .audio:
+            FooterPrompt(label: "RESTORE DEFAULT", symbol: "□", s: s) { restoreDefault() }
+            FooterPrompt(label: "BACK", symbol: "○", s: s) { MenuSounds.shared.play(.backExit) }
+        case .controller, .controls:
+            FooterPrompt(label: "RESTORE ALL", symbol: "△", s: s) { restoreAll() }
+            FooterPrompt(label: "RESTORE DEFAULT", symbol: "□", s: s) { restoreDefault() }
+            FooterPrompt(label: "BACK", symbol: "○", s: s) { MenuSounds.shared.play(.backExit) }
+        case .host:
+            FooterPrompt(label: "REFRESH CODE", symbol: "△", s: s) {
+                store.refreshJoinCode(); MenuSounds.shared.play(.select)
+            }
+            FooterPrompt(label: "COPY CODE", symbol: "□", s: s) {
+                UIPasteboard.general.string = store.s.joinCode
+                MenuSounds.shared.play(.select)
+            }
+            FooterPrompt(label: "BACK", symbol: "○", s: s) { MenuSounds.shared.play(.backExit) }
+        }
+    }
+
+    private func restoreDefault() {
+        // Current tab's settings back to preview defaults; pairing/code/layout kept.
+        let d = AppSettings()
+        switch tab {
+        case .video:
+            store.s.quality = d.quality; store.s.upscale = d.upscale
+            store.s.frameGen = d.frameGen; store.s.hdr = d.hdr
+            store.s.statsOverlay = d.statsOverlay
+            store.s.inputDelayCompensation = d.inputDelayCompensation
+        case .audio:
+            store.s.voiceChat = d.voiceChat; store.s.gameVolume = d.gameVolume
+            store.micEnabled = true; store.s.micVolume = d.micVolume
+            store.s.menuSoundVolume = d.menuSoundVolume
+        case .controller:
+            store.s.vibrationStrength = d.vibrationStrength
+            store.s.deadzoneLeft = d.deadzoneLeft; store.s.deadzoneRight = d.deadzoneRight
+            store.s.menuHaptics = d.menuHaptics
+        case .controls:
+            store.s.buttonSize = d.buttonSize; store.s.buttonOpacity = d.buttonOpacity
+            store.s.leftHandedFlip = d.leftHandedFlip
+            store.s.touchVisibility = d.touchVisibility
+        case .guest, .host:
+            break
+        }
+        MenuSounds.shared.play(.select)
+    }
+    private func restoreAll() {
+        let keep = store.s
+        var d = AppSettings()
+        d.paired = keep.paired; d.joinCode = keep.joinCode
+        d.dpadCenter = keep.dpadCenter; d.faceCenter = keep.faceCenter
+        d.leftStickCenter = keep.leftStickCenter; d.rightStickCenter = keep.rightStickCenter
+        store.s = d
+        store.micEnabled = true
+        MenuSounds.shared.play(.select)
+    }
+}
+
+/// Fullscreen queue watch (view only). Gameplay is never obscured while
+/// actually playing — this is only the queued/watching state.
+struct WatchFullscreenView: View {
+    @Environment(\.dismiss) var dismiss
+    var body: some View {
+        GeometryReader { g in
+            let s = S(g.size)
+            ZStack {
+                Backdrop(resource: PreviewSeed.enabled ? "gameplay" : "backdrop")
+                VStack {
+                    HStack(alignment: .top) {
+                        Button { MenuSounds.shared.play(.backCancel); dismiss() } label: {
+                            HStack(spacing: s.w(10)) {
+                                PromptDisc(symbol: "○", s: s)
+                                Text("BACK").font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+                            }
+                            .padding(.horizontal, s.w(16)).frame(height: s.h(36))
+                            .background(Capsule().fill(Color.black.opacity(0.55)))
+                            .overlay(Capsule().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
+                        }.buttonStyle(.plain)
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: s.h(2)) {
+                            Text("WATCHING").font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+                            HStack(spacing: s.w(6)) {
+                                Circle().fill(Theme.pink).frame(width: s.h(10), height: s.h(10))
+                                Text("LIVE  ·  VIEW ONLY").font(s.f(17)).foregroundStyle(Theme.pink).noWrap()
+                            }
+                        }
+                    }
+                    Spacer()
+                    HStack(alignment: .bottom) {
+                        VStack(alignment: .leading, spacing: s.h(2)) {
+                            Text("QUEUE POSITION").font(s.f(16)).foregroundStyle(Theme.lavender).noWrap()
+                            Text("2 OF 3").font(s.f(28, .bold)).foregroundStyle(.white).noWrap()
+                        }
+                        Spacer()
+                        Text("No controls until it's your turn")
+                            .font(s.f(16)).foregroundStyle(Theme.lavender).noWrap()
+                    }
+                }
+                .padding(.horizontal, s.w(24)).padding(.vertical, s.h(18))
+            }
+        }.ignoresSafeArea()
     }
 }
