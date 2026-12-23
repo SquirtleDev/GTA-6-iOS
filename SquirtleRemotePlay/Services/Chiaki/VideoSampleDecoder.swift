@@ -28,6 +28,33 @@ final class VideoSampleDecoder {
     private var vtFormat: CMVideoFormatDescription?
     private var enqueueCount = 0
     private var vtFailed = false
+    private var enhancedSinceOutput = 0
+    /// True once a frame actually reached the display/Metal layer.
+    private(set) var hasFirstFrame = false
+    var onFirstFrame: (() -> Void)?
+    /// Cached SPS/PPS (or VPS/SPS/PPS) as Annex-B, for forwarding
+    /// to a guest who joined after the stream started — PS5 IDR
+    /// frames do not always repeat parameter sets, and without
+    /// them the guest decoder can never build a format (black).
+    func parameterSetData(codec: Int) -> Data? {
+        guard codec == self.codec else { return nil }
+        let types = codec == 0 ? [7, 8] : [32, 33, 34]
+        let sets = types.compactMap { parameterSets[$0] }
+        guard sets.count == types.count else { return nil }
+        var out = Data()
+        for set in sets { out.append(contentsOf: [0, 0, 0, 1]); out.append(set) }
+        return out
+    }
+    static func hasParameterSets(annexB: Data, codec: Int) -> Bool {
+        var found = Set<Int>()
+        for nal in splitNALs(annexB) {
+            guard let first = nal.first else { continue }
+            let type = codec == 0 ? Int(first & 0x1f) : Int((first >> 1) & 0x3f)
+            found.insert(type)
+        }
+        return codec == 0 ? found.isSuperset(of: [7, 8])
+                          : found.isSuperset(of: [32, 33, 34])
+    }
 
     private var formatDescription: CMVideoFormatDescription?
     private var parameterSets: [Int: Data] = [:]  // nalType -> bytes
@@ -87,6 +114,7 @@ final class VideoSampleDecoder {
         enhancer.reset()
         if let vtSession { VTDecompressionSessionInvalidate(vtSession) }
         vtSession = nil; vtFormat = nil; vtFailed = false
+        hasFirstFrame = false; enhancedSinceOutput = 0
         formatDescription = nil
         parameterSets = [:]
         codec = -1
@@ -209,6 +237,7 @@ final class VideoSampleDecoder {
             return false
         }
         displayLayer.enqueue(sample)
+        if !hasFirstFrame { hasFirstFrame = true; onFirstFrame?() }
         enqueueCount += 1
         if enqueueCount % 30 == 0 { enhancer.apply(EnhanceConfig.current()) }
         if enhancer.active {
@@ -253,6 +282,18 @@ final class VideoSampleDecoder {
             onLog?("enhance decode session up")
         }
         guard let vtSession else { return false }
+        enhancedSinceOutput += 1
+        if enhancer.submittedCount > 0 {
+            enhancedSinceOutput = 0
+            if !hasFirstFrame { hasFirstFrame = true; onFirstFrame?() }
+        } else if enhancedSinceOutput > 90 {
+            // VT accepted 90 frames, produced nothing: fall back
+            // to the plain display-layer path instead of black.
+            onLog?("enhance decode produced no frames — plain path")
+            enhancer.forceDisable(reason: "no decoded output")
+            vtFailed = true
+            return false
+        }
         let enhancer = self.enhancer
         var infoFlags = VTDecodeInfoFlags()
         let status = VTDecompressionSessionDecodeFrame(
