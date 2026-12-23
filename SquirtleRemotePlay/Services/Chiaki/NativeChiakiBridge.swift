@@ -47,7 +47,7 @@ final class NativeChiakiBridge: ChiakiBridge {
                         host: cString(&host.addr), isPS5: host.is_ps5 != 0,
                         state: Int(host.state), requestPort: Int(host.request_port)))
                 }
-                _ = srp_discover(3000, cb, Unmanaged.passUnretained(box).toOpaque())
+                _ = srp_discover(8000, cb, Unmanaged.passUnretained(box).toOpaque())
                 continuation.resume(returning: box.hosts)
             }
         }
