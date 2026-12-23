@@ -1,14 +1,14 @@
 import SwiftUI
 
-/// Touch layout editor, 1:1 with previews: dimmed gameplay (preview seed)
-/// / backdrop, TOUCH LAYOUT EDITOR title + subtitle + pink note, trigger
-/// pills, D-pad and face buttons keep exact positions and move as ONE
-/// group each (pink dashed outline + corner squares + label pill),
-/// sticks, real PlayStation logo button center-bottom, settings-style
-/// slider panel. Host-blocked buttons hidden from the guest entirely.
+/// Touch layout editor: EVERY button is individually draggable —
+/// each D-pad direction, face button, stick, L1/R1/L2/R2, CREATE,
+/// TOUCHPAD, OPTIONS and PS. Saved positions (TouchLayout) are used
+/// exactly by the in-game overlay + touch tracker. Defaults match
+/// the old group layout. Host-blocked buttons hidden from guests.
 struct TouchEditorView: View {
     @EnvironmentObject var store: SettingsStore
     @Environment(\.dismiss) var dismiss
+    @State private var selected: String?
     var isGuest = false
 
     private var xbox: Bool {
@@ -23,13 +23,8 @@ struct TouchEditorView: View {
             ZStack {
                 Backdrop(resource: PreviewSeed.enabled ? "gameplay" : "backdrop")
                 Color(red: 0.23, green: 0.16, blue: 0.36).opacity(0.38).ignoresSafeArea()
+                controls(g, s)
                 topBar(s)
-                triggers(s)
-                group(center: $store.s.dpadCenter, in: g, s: s, label: "D-PAD · DRAG TO MOVE") { dpad(s) }
-                group(center: $store.s.faceCenter, in: g, s: s, label: "BUTTONS · DRAG TO MOVE") { faceButtons(s) }
-                stick(center: $store.s.leftStickCenter, in: g, s: s, label: xbox ? "LS" : "L3")
-                stick(center: $store.s.rightStickCenter, in: g, s: s, label: xbox ? "RS" : "R3")
-                if !(isGuest && store.s.blockPSButton) { psButton(g, s) }
                 sliderPanel(s).position(x: g.size.width / 2, y: g.size.height - s.h(48))
             }
         }.ignoresSafeArea()
@@ -41,7 +36,7 @@ struct TouchEditorView: View {
                 VStack(alignment: .leading, spacing: s.h(3)) {
                     Text("TOUCH LAYOUT EDITOR").font(s.hf(28)).foregroundStyle(.white).noWrap()
                     HStack(spacing: s.w(36)) {
-                        Text("Drag buttons to move them. Tap a button to select it.")
+                        Text("Drag any button to move it — every button moves on its own.")
                             .font(s.f(16, .regular)).foregroundStyle(Theme.lavender).noWrap()
                         Text("Host-blocked buttons are hidden for guests.")
                             .font(s.f(16, .regular)).foregroundStyle(Theme.pink).noWrap()
@@ -62,20 +57,84 @@ struct TouchEditorView: View {
         }
     }
 
-    private func triggers(_ s: S) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: s.w(18)) {
-                pill(xbox ? "LT" : "L2", s); pill(xbox ? "LB" : "L1", s)
-                Spacer()
-                if !(isGuest && store.s.blockCaptureButton) { pill(xbox ? "VIEW" : "CREATE", s) }
-                pill(xbox ? "SHARE" : "TOUCHPAD", s)
-                if !(isGuest && store.s.blockOptionsButton) { pill(xbox ? "MENU" : "OPTIONS", s) }
-                Spacer()
-                pill(xbox ? "RB" : "R1", s); pill(xbox ? "RT" : "R2", s)
-            }.padding(.horizontal, s.w(40)).padding(.top, s.h(108))
-            Spacer()
+    // MARK: every control individually draggable
+
+    private func controls(_ g: GeometryProxy, _ s: S) -> some View {
+        let centers = TouchLayout.centers(settings: store.s, size: g.size, xbox: xbox)
+        let labels = TouchLayout.pillLabels(xbox: xbox)
+        return ZStack {
+            // D-pad directions, one by one
+            ForEach([TouchControlID.dpadUp, TouchControlID.dpadRight,
+                     TouchControlID.dpadDown, TouchControlID.dpadLeft], id: \.self) { id in
+                let arrow = [TouchControlID.dpadUp: "▲", TouchControlID.dpadRight: "▶",
+                             TouchControlID.dpadDown: "▼", TouchControlID.dpadLeft: "◀"][id]!
+                draggable(id, centers, g, s) {
+                    Text(arrow).font(.system(size: s.h(24), weight: .bold)).foregroundStyle(.white)
+                        .frame(width: s.h(62), height: s.h(62))
+                        .background(Circle().fill(Color.black.opacity(0.55)))
+                        .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
+                        .scaleEffect(scale).opacity(opacity)
+                }
+            }
+            // Face buttons, one by one
+            ForEach([TouchControlID.triangle, TouchControlID.circle,
+                     TouchControlID.cross, TouchControlID.square], id: \.self) { id in
+                let label = xbox
+                    ? [TouchControlID.triangle: "Y", TouchControlID.circle: "B",
+                       TouchControlID.cross: "A", TouchControlID.square: "X"][id]!
+                    : [TouchControlID.triangle: "△", TouchControlID.circle: "○",
+                       TouchControlID.cross: "✕", TouchControlID.square: "□"][id]!
+                draggable(id, centers, g, s) {
+                    Text(label).font(.system(size: s.h(28), weight: .bold)).foregroundStyle(.white)
+                        .frame(width: s.h(62), height: s.h(62))
+                        .background(Circle().fill(Color.black.opacity(0.55)))
+                        .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
+                        .scaleEffect(scale).opacity(opacity)
+                }
+            }
+            // Sticks
+            draggable(TouchControlID.leftStick, centers, g, s) { stickVisual(xbox ? "LS" : "L3", s) }
+            draggable(TouchControlID.rightStick, centers, g, s) { stickVisual(xbox ? "RS" : "R3", s) }
+            // Trigger / system pills, one by one
+            ForEach([TouchControlID.l2, TouchControlID.l1, TouchControlID.create,
+                     TouchControlID.touchpad, TouchControlID.options,
+                     TouchControlID.r1, TouchControlID.r2], id: \.self) { id in
+                if !(isGuest && ((id == TouchControlID.create && store.s.blockCaptureButton) ||
+                                 (id == TouchControlID.options && store.s.blockOptionsButton))) {
+                    draggable(id, centers, g, s) { pill(labels[id]!, s) }
+                }
+            }
+            // PS button
+            if !(isGuest && store.s.blockPSButton) {
+                draggable(TouchControlID.ps, centers, g, s) { psVisual(s) }
+            }
         }
     }
+
+    private func draggable<C: View>(_ id: String, _ centers: [String: CGPoint],
+                                    _ g: GeometryProxy, _ s: S,
+                                    @ViewBuilder content: () -> C) -> some View {
+        content()
+            .padding(s.h(6))
+            .overlay(
+                RoundedRectangle(cornerRadius: s.h(10))
+                    .stroke(Theme.pink, style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
+                    .opacity(selected == id ? 1 : 0)
+            )
+            .contentShape(Rectangle())
+            .position(centers[id] ?? CGPoint(x: g.size.width / 2, y: g.size.height / 2))
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { v in
+                    selected = id
+                    let origin = g.frame(in: .global).origin
+                    var pos = store.s.buttonPositions ?? [:]
+                    pos[id] = CGPoint(
+                        x: min(0.98, max(0.02, (v.location.x - origin.x) / g.size.width)),
+                        y: min(0.98, max(0.02, (v.location.y - origin.y) / g.size.height)))
+                    store.s.buttonPositions = pos
+                })
+    }
+
     private func pill(_ t: String, _ s: S) -> some View {
         Text(t).font(s.hf(17)).foregroundStyle(.white).noWrap()
             .padding(.horizontal, s.w(22)).frame(height: s.h(30))
@@ -84,77 +143,7 @@ struct TouchEditorView: View {
             .opacity(opacity)
     }
 
-    private func dpad(_ s: S) -> some View {
-        // PS separated petals / Xbox dish cross (preview) — one group.
-        if xbox {
-            return AnyView(ZStack {
-                Circle().fill(Color.black.opacity(0.55))
-                    .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
-                    .frame(width: s.h(160), height: s.h(160))
-                Rectangle().fill(Color(red: 0.16, green: 0.10, blue: 0.24).opacity(0.85))
-                    .frame(width: s.h(52), height: s.h(140))
-                    .overlay(Rectangle().stroke(Color.white.opacity(0.7), lineWidth: 1.5))
-                Rectangle().fill(Color(red: 0.16, green: 0.10, blue: 0.24).opacity(0.85))
-                    .frame(width: s.h(140), height: s.h(52))
-                    .overlay(Rectangle().stroke(Color.white.opacity(0.7), lineWidth: 1.5))
-            }.frame(width: s.h(176), height: s.h(176)).scaleEffect(scale).opacity(opacity))
-        }
-        let arrows = ["▲", "▶", "▼", "◀"]
-        return AnyView(ZStack {
-            ForEach(0..<4, id: \.self) { i in
-                let a = Double(i) * .pi / 2
-                Text(arrows[i]).font(.system(size: s.h(24), weight: .bold)).foregroundStyle(.white)
-                    .frame(width: s.h(62), height: s.h(62))
-                    .background(Circle().fill(Color.black.opacity(0.55)))
-                    .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
-                    .offset(x: CGFloat(sin(a)) * s.h(54), y: CGFloat(-cos(a)) * s.h(54))
-            }
-        }.frame(width: s.h(176), height: s.h(176)).scaleEffect(scale).opacity(opacity))
-    }
-    private func faceButtons(_ s: S) -> some View {
-        let labels = xbox ? ["Y", "B", "A", "X"] : ["△", "○", "✕", "□"]
-        return ZStack {
-            ForEach(0..<4, id: \.self) { i in
-                let a = Double(i) * .pi / 2
-                Text(labels[i]).font(.system(size: s.h(28), weight: .bold)).foregroundStyle(.white)
-                    .frame(width: s.h(62), height: s.h(62))
-                    .background(Circle().fill(Color.black.opacity(0.55)))
-                    .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
-                    .offset(x: CGFloat(sin(a)) * s.h(54), y: CGFloat(-cos(a)) * s.h(54))
-            }
-        }.frame(width: s.h(176), height: s.h(176)).scaleEffect(scale).opacity(opacity)
-    }
-
-    private func group<C: View>(center: Binding<CGPoint>, in g: GeometryProxy, s: S,
-                                 label: String, @ViewBuilder content: () -> C) -> some View {
-        VStack(spacing: s.h(8)) {
-            content()
-                .padding(s.h(10))
-                .overlay(
-                    ZStack {
-                        RoundedRectangle(cornerRadius: s.h(12))
-                            .stroke(Theme.pink, style: StrokeStyle(lineWidth: 1.5, dash: [7, 6]))
-                        ForEach(0..<4, id: \.self) { i in
-                            Rectangle().fill(Theme.pink)
-                                .frame(width: s.h(11), height: s.h(11))
-                                .position(x: i % 2 == 0 ? 0 : s.h(196),
-                                          y: i < 2 ? 0 : s.h(196))
-                        }
-                    }
-                )
-            Text(label).font(s.hf(16)).foregroundStyle(Theme.pink).noWrap()
-                .padding(.horizontal, s.w(14)).frame(height: s.h(26))
-                .background(RoundedRectangle(cornerRadius: s.h(7)).fill(Color.black.opacity(0.65)))
-        }
-        .position(x: center.wrappedValue.x * g.size.width,
-                  y: center.wrappedValue.y * g.size.height)
-        .gesture(DragGesture().onChanged { v in
-            center.wrappedValue = CGPoint(x: v.location.x / g.size.width,
-                                          y: v.location.y / g.size.height)
-        })
-    }
-
-    private func stick(center: Binding<CGPoint>, in g: GeometryProxy, s: S, label: String) -> some View {
+    private func stickVisual(_ label: String, _ s: S) -> some View {
         ZStack {
             Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5)
                 .frame(width: s.h(112), height: s.h(112))
@@ -162,15 +151,9 @@ struct TouchEditorView: View {
                 .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
             Text(label).font(s.hf(17)).foregroundStyle(.white).noWrap()
         }.scaleEffect(scale).opacity(opacity)
-        .position(x: center.wrappedValue.x * g.size.width,
-                  y: center.wrappedValue.y * g.size.height)
-        .gesture(DragGesture().onChanged { v in
-            center.wrappedValue = CGPoint(x: v.location.x / g.size.width,
-                                          y: v.location.y / g.size.height)
-        })
     }
 
-    private func psButton(_ g: GeometryProxy, _ s: S) -> some View {
+    private func psVisual(_ s: S) -> some View {
         // Real PlayStation logo, exact white asset — never redrawn, no box.
         Group {
             if !xbox, let url = Bundle.main.url(forResource: "ps-logo", withExtension: "png"),
@@ -185,7 +168,6 @@ struct TouchEditorView: View {
         .background(Circle().fill(Color.black.opacity(0.55)))
         .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
         .opacity(opacity)
-        .position(x: g.size.width / 2, y: g.size.height * 0.78)
     }
 
     private func sliderPanel(_ s: S) -> some View {
