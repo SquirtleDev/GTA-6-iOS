@@ -19,6 +19,8 @@ struct PopupView: View {
     @State private var showPSNWeb = false
     @FocusState private var codeFocused: Bool
     @FocusState private var psnFocused: Bool
+    @State private var nameText = ""
+    @FocusState private var nameFocused: Bool
 
     init(kind: Popup) {
         self.kind = kind
@@ -50,6 +52,19 @@ struct PopupView: View {
                         Text("Tap the lines and type the code with your iPhone keyboard.")
                             .font(s.f(16, .regular)).foregroundStyle(Theme.lavender).noWrap()
                             .padding(.top, s.h(18))
+                    }
+                    if kind == .displayName {
+                        TextField("Your name", text: $nameText)
+                            .font(s.f(20)).foregroundStyle(.white)
+                            .autocorrectionDisabled()
+                            .focused($nameFocused)
+                            .padding(.horizontal, s.w(12))
+                            .frame(width: s.w(430), height: s.h(44))
+                            .background(Color.black.opacity(0.35))
+                            .overlay(Rectangle().stroke(Theme.pink.opacity(0.7), lineWidth: 1))
+                            .onChange(of: nameText) { _, v in
+                                nameText = String(v.prefix(24))
+                            }
                     }
                     if kind == .pairing {
                         // PS5 registration also needs the PSN account ID
@@ -144,6 +159,10 @@ struct PopupView: View {
         .onAppear {
             MenuControllerNav.shared.start()
             if kind == .pairing || kind == .joinCode { codeFocused = true }
+            if kind == .displayName {
+                nameText = store.s.displayName ?? ""
+                nameFocused = true
+            }
         }
         .onDisappear { MenuControllerNav.shared.popupHandler = nil }
         .fullScreenCover(isPresented: $showPSNWeb) {
@@ -159,7 +178,7 @@ struct PopupView: View {
     private var topSpace: CGFloat {
         switch kind {
         case .pairing: return 30
-        case .joinCode: return 92
+        case .joinCode, .displayName: return 92
         case .guestRequest, .sessionEnded, .timesUp: return 238
         }
     }
@@ -167,6 +186,7 @@ struct PopupView: View {
         switch kind {
         case .pairing: return "PAIR WITH PS5"
         case .joinCode: return "ENTER JOIN CODE"
+        case .displayName: return "DISPLAY NAME"
         case .guestRequest: return "GUEST REQUEST"
         case .sessionEnded: return "SESSION ENDED"
         case .timesUp: return "TIME'S UP"
@@ -180,6 +200,9 @@ struct PopupView: View {
             // Settled rule overrides stale preview text: join codes never expire.
             return ["Enter the 8-digit join code the host shared with you.",
                     "The host has to approve your request before you can play. Codes never expire — refreshing kills the old code."]
+        case .displayName:
+            return ["The name the host sees in your join request and the queue.",
+                    "Leave blank to use this iPhone's name."]
         case .guestRequest:
             return ["GuestPlayer wants to control your PS5.\nApprove to let them play. You can kick them anytime."]
         case .sessionEnded:
@@ -203,6 +226,9 @@ struct PopupView: View {
             FooterPrompt(label: "CANCEL", symbol: "○", s: s) { cancel() }
         case .joinCode:
             FooterPrompt(label: "JOIN", symbol: "✕", s: s) { confirm() }
+            FooterPrompt(label: "CANCEL", symbol: "○", s: s) { cancel() }
+        case .displayName:
+            FooterPrompt(label: "SAVE", symbol: "✕", s: s) { confirm() }
             FooterPrompt(label: "CANCEL", symbol: "○", s: s) { cancel() }
         }
     }
@@ -386,6 +412,11 @@ struct PopupView: View {
             // must not overwrite the code you host with.
             UserDefaults.standard.set(code, forKey: "guestJoinCode")
             RelayService.shared.join(code: code)
+            dismiss()
+        case .displayName:
+            MenuSounds.shared.play(.popupYes)
+            let name = nameText.trimmingCharacters(in: .whitespaces)
+            store.s.displayName = name.isEmpty ? nil : name
             dismiss()
         default:
             MenuSounds.shared.play(.popupYes)
