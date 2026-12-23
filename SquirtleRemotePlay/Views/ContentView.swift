@@ -18,6 +18,8 @@ enum Popup: Identifiable {
 /// Settings persist; last tab is NOT remembered (always starts on Guest).
 struct ContentView: View {
     @EnvironmentObject var store: SettingsStore
+    @ObservedObject var relay = RelayService.shared
+    @State private var showGuestControl = false
     @State private var tab: Tab
     @State private var popup: Popup?
     @State private var showTouchEditor: Bool
@@ -74,9 +76,29 @@ struct ContentView: View {
                 .padding(.leading, s.w(21) + s.safeLeading)
                 footer(s)
                 ToastOverlay(toast: $toast, s: s)
+                if let guest = relay.pendingGuest {
+                    guestApprovalOverlay(guest, s)
+                }
             }
         }
-        .task { if PairedHostStore.loadAny() != nil { store.s.paired = true }; _ = await sharedChiakiBridge.discover() }
+        .task {
+            if PairedHostStore.loadAny() != nil { store.s.paired = true }
+            // Relay: host listens whenever a join code exists, so a
+            // guest entering the code actually reaches this phone.
+            relay.settingsProvider = { [weak store] in store?.s ?? AppSettings() }
+            relay.onGuestInput = { state in sharedChiakiBridge.setGuestState(state) }
+            if !store.s.joinCode.isEmpty { relay.startHosting(code: store.s.joinCode) }
+            _ = await sharedChiakiBridge.discover()
+        }
+        .onChange(of: store.s.joinCode) { _, code in
+            if !code.isEmpty { relay.startHosting(code: code) }
+        }
+        .onChange(of: relay.guestState) { _, state in
+            if state == .active { showGuestControl = true }
+        }
+        .fullScreenCover(isPresented: $showGuestControl) {
+            GuestControlView().environmentObject(store)
+        }
         .fullScreenCover(item: $popup) { p in
             PopupView(kind: p).environmentObject(store)
         }
@@ -94,6 +116,43 @@ struct ContentView: View {
         }
         .onChange(of: store.s.menuSoundVolume) { _, v in MenuSounds.shared.volume = Float(v / 10) }
         .onChange(of: store.s.menuHaptics) { _, v in MenuSounds.shared.hapticsScale = CGFloat(v / 10) }
+    }
+
+    /// Real guest request: host approves/denies. GTA popup style,
+    /// top-leading, never blocks gameplay already in progress (it
+    /// only appears in settings; stream screen is separate).
+    private func guestApprovalOverlay(_ guest: RelayGuest, _ s: S) -> some View {
+        VStack(alignment: .leading, spacing: s.h(10)) {
+            Text("GUEST REQUEST").font(s.hf(22)).foregroundStyle(.white).noWrap()
+            Text("\(guest.name) wants to control your PS5.")
+                .font(s.f(18)).foregroundStyle(Theme.lavender).noWrap()
+            HStack(spacing: s.w(16)) {
+                Button {
+                    MenuSounds.shared.play(.popupYes); relay.approve(guest)
+                } label: {
+                    HStack(spacing: s.w(8)) {
+                        PromptDisc(symbol: "✕", s: s)
+                        Text("APPROVE").font(s.hf(18)).foregroundStyle(.white).noWrap()
+                    }.padding(.horizontal, s.w(16)).frame(height: s.h(36))
+                    .background(Rectangle().fill(Theme.pink))
+                }.buttonStyle(.plain)
+                Button {
+                    MenuSounds.shared.play(.backCancel); relay.deny(guest)
+                } label: {
+                    HStack(spacing: s.w(8)) {
+                        PromptDisc(symbol: "○", s: s)
+                        Text("DENY").font(s.hf(18)).foregroundStyle(.white).noWrap()
+                    }.padding(.horizontal, s.w(16)).frame(height: s.h(36))
+                    .background(Rectangle().fill(Color.black.opacity(0.6)))
+                    .overlay(Rectangle().stroke(Color.white.opacity(0.7), lineWidth: 1))
+                }.buttonStyle(.plain)
+            }
+        }
+        .padding(s.w(20))
+        .background(Color.black.opacity(0.82))
+        .overlay(Rectangle().stroke(Theme.pink, lineWidth: 2))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.leading, s.w(21) + s.safeLeading).padding(.top, s.h(90))
     }
 
     private func tabBar(_ s: S) -> some View {
