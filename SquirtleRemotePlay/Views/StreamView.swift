@@ -145,6 +145,10 @@ struct StreamView: View {
                pressed.isEmpty, pressedPills.isEmpty, activeSticks.isEmpty,
                Date().timeIntervalSince(lastTouchAt) > 5 { touchAutoVisible = false }
         }
+        .onChange(of: store.s.gameVolume) { _, v in
+            (sharedChiakiBridge as? NativeChiakiBridge)?.audioPlayer.volume = Float(v / 10)
+            MediaRelay.shared.guestVolume = Float(v / 10)
+        }
         .onChange(of: showTouch) { _, shown in
             if !shown {
                 touch = .idle; pressed = []; pressedPills = []; activeSticks = []
@@ -196,6 +200,8 @@ struct StreamView: View {
         guard let paired = PairedHostStore.loadAny() else {
             status = "No paired PS5 saved. Pair first in Host tab."; failed = true; return
         }
+        (sharedChiakiBridge as? NativeChiakiBridge)?.audioPlayer.volume =
+            Float(store.s.gameVolume / 10)
         sharedChiakiBridge.configureInput(
             deadzoneLeft: store.s.deadzoneLeft,
             deadzoneRight: store.s.deadzoneRight,
