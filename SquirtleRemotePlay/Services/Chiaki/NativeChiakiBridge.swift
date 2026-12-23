@@ -15,6 +15,10 @@ final class NativeChiakiBridge: ChiakiBridge {
     var onEvent: ((StreamEvent) -> Void)?
     var onFrameTap: ((Data, Int) -> Void)?
     var onAudioTap: ((Data, Int, Int) -> Void)?
+    var forwardingEnabled = false
+    private let logLock = NSLock()
+    private var suppressedLogs = 0
+    private var lastSuppressedLogAt = Date.distantPast
     private var audioChannels = 0
     private var audioRate = 0
 
@@ -200,13 +204,52 @@ final class NativeChiakiBridge: ChiakiBridge {
         case SRP_EV_LOGIN_PIN_REQUEST:
             onEvent?(.loginPinRequest(incorrect: message == "incorrect"))
         case SRP_EV_NICKNAME: onEvent?(.nickname(message))
-        default: onEvent?(.log(message))
+        default:
+            // Takion packet-loss lines can arrive many times a
+            // second on a bad connection; forwarding each one to
+            // the UI re-rendered the stream view and made the
+            // lag worse. Count them, summarize at most 1/10 s.
+            let lower = message.lowercased()
+            if lower.contains("takion") || lower.contains("dropping")
+                || lower.contains("missing") {
+                logLock.lock()
+                suppressedLogs += 1
+                let due = Date().timeIntervalSince(lastSuppressedLogAt) > 10
+                let count = suppressedLogs
+                if due { suppressedLogs = 0; lastSuppressedLogAt = Date() }
+                logLock.unlock()
+                if due {
+                    onEvent?(.log("network: \(count) dropped/missing-frame reports (suppressed)"))
+                }
+            } else {
+                onEvent?(.log(message))
+            }
         }
     }
 
-    fileprivate func handleVideo(_ data: Data, codec: Int) -> Bool {
-        onEvent?(.videoFrame(data))  // relay passthrough tap
-        onFrameTap?(data, codec)     // guest media forward (raw AU)
+    private var awaitingKeyframe = false
+    private var lastIDRRequestAt = Date.distantPast
+    fileprivate func handleVideo(_ data: Data, codec: Int, framesLost: Int) -> Bool {
+        // Chiaki FEC could not recover lost packets: this AU (and
+        // P-frames after it) reference missing data and decode as
+        // corrupt smear at reduced fps. Drop until the next
+        // keyframe instead of showing/forwarding corruption, and
+        // ask the PS5 for that keyframe (throttled).
+        let keyframe = MediaPacket.isKeyframe(annexB: data, codec: codec)
+        if framesLost > 0, !keyframe { awaitingKeyframe = true }
+        if awaitingKeyframe, !keyframe {
+            if Date().timeIntervalSince(lastIDRRequestAt) > 1 {
+                lastIDRRequestAt = Date()
+                requestIDR()
+            }
+            return true
+        }
+        awaitingKeyframe = false
+        // No per-frame onEvent: nothing consumed .videoFrame, but
+        // StreamView's handler dispatched to the main queue for
+        // every frame (60/s) — pure frame-time theft. Guest
+        // forwarding only while a guest is actually active.
+        if forwardingEnabled { onFrameTap?(data, codec) }
         if passthroughVideo { return true }
         return decoder.enqueue(annexB: data, codec: codec)
     }
@@ -216,7 +259,7 @@ final class NativeChiakiBridge: ChiakiBridge {
         audioRate = rate
     }
     fileprivate func handleAudioPCM(_ data: Data) {
-        if audioChannels > 0, audioRate > 0 {
+        if forwardingEnabled, audioChannels > 0, audioRate > 0 {
             onAudioTap?(data, audioChannels, audioRate)
         }
     }
@@ -234,33 +277,36 @@ private let srpEventCallback: @convention(c) (Int32, UnsafePointer<CChar>?, Unsa
                                     message: msg.map { String(cString: $0) } ?? "")
 }
 
-private let srpVideoCallback: @convention(c) (UnsafePointer<UInt8>?, Int, Int32, Int32, UnsafeMutableRawPointer?) -> Bool = { buf, len, _, codec, user in
+private let srpVideoCallback: @convention(c) (UnsafePointer<UInt8>?, Int, Int32, Int32, UnsafeMutableRawPointer?) -> Bool = { buf, len, framesLost, codec, user in
     guard let buf, len > 0, let bridge = bridge(from: user) else { return false }
-    return bridge.handleVideo(Data(bytes: buf, count: len), codec: Int(codec))
+    // Zero-copy when solo: the decoder consumes the AU
+    // synchronously inside this callback, so no Data copy of
+    // every frame. Forwarding queues async, so it needs the copy.
+    let data = bridge.forwardingEnabled
+        ? Data(bytes: buf, count: len)
+        : Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: buf),
+               count: len, deallocator: .none)
+    return bridge.handleVideo(data, codec: Int(codec),
+                              framesLost: Int(framesLost))
 }
 
 private let srpAudioHeaderCallback: @convention(c) (Int32, Int32, Int32, UnsafeMutableRawPointer?) -> Void = { channels, rate, frameSize, user in
     guard let bridge = bridge(from: user) else { return }
     bridge.handleAudioHeader(channels: Int(channels), rate: Int(rate))
     bridge.audioPlayer.setHeader(channels: Int(channels), sampleRate: Int(rate))
-    bridge.onEvent?(.audioHeader(channels: Int(channels),
-                                 sampleRate: Int(rate), frameSize: Int(frameSize)))
 }
 
 private let srpAudioPCMCallback: @convention(c) (UnsafePointer<UInt8>?, Int, UnsafeMutableRawPointer?) -> Void = { buf, len, user in
     guard let buf, len > 0, let bridge = bridge(from: user) else { return }
     let data = Data(bytes: buf, count: len)
     bridge.audioPlayer.enqueuePCM16(data)
-    bridge.handleAudioPCM(data)
-    bridge.onEvent?(.audioFrame(data))
+    bridge.handleAudioPCM(data)  // no per-frame onEvent (see video)
 }
 
 private let srpRumbleCallback: @convention(c) (Int32, Int32, UnsafeMutableRawPointer?) -> Void = { left, right, user in
     guard let bridge = bridge(from: user) else { return }
     bridge.controllerInput.playRumble(left: UInt8(clamping: left),
                                       right: UInt8(clamping: right))
-    bridge.onEvent?(.rumble(left: UInt8(clamping: left),
-                            right: UInt8(clamping: right)))
 }
 
 /// Read a fixed-size C char array field (tuple in Swift) as a String.
