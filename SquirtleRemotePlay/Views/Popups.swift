@@ -55,6 +55,7 @@ struct PopupView: View {
             }
         }
         .ignoresSafeArea()
+        .ignoresSafeArea(.keyboard)
         .onAppear { if kind == .pairing || kind == .joinCode { codeFocused = true } }
     }
 
