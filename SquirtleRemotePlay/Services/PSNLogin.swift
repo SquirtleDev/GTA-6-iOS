@@ -148,8 +148,11 @@ final class PSNLogin: NSObject, ASWebAuthenticationPresentationContextProviding 
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let uidStr = obj["user_id"] as? String,
               let uid = UInt64(uidStr) else { throw LoginError.account }
-        var be = uid.bigEndian
-        return Data(bytes: &be, count: 8)
+        // Chiaki/PS5 regist wants the 8 bytes little-endian
+        // (upstream psn-account-id.py: user_id.to_bytes(8, "little")).
+        // Big-endian here made the PS5 reject pairing (CE-110032-7).
+        var le = uid.littleEndian
+        return Data(bytes: &le, count: 8)
     }
 }
 
