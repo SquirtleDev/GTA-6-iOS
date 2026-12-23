@@ -31,7 +31,6 @@ struct ControlSchemeView: View {
                 footer(s)
             }
         }
-        .ignoresSafeArea()
         .onAppear {
             if PreviewSeed.screen == "scheme-xbox" { store.s.controlType = .xbox }
             if PreviewSeed.screen == "scheme-kbm" { store.s.controlType = .keyboardMouse }
