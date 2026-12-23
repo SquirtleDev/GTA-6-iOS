@@ -304,9 +304,19 @@ final class FrameEnhancer: NSObject {
         let w = CVPixelBufferGetWidthOfPlane(buffer, plane)
         let h = CVPixelBufferGetHeightOfPlane(buffer, plane)
         var cvTex: CVMetalTexture?
+        // HDR Main10 buffers are 10-bit biplanar (16-bit storage,
+        // value in the high bits): reading them as r8/rg8 samples
+        // garbage/black. r16/rg16 unorm normalizes to the same
+        // 0...1 code values the shader's limited-range math
+        // expects (10-bit black 64/1023 ~= 8-bit 16/255).
+        let tenBit = CVPixelBufferGetPixelFormatType(buffer)
+            == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        let fmt: MTLPixelFormat = tenBit
+            ? (plane == 0 ? .r16Unorm : .rg16Unorm)
+            : (plane == 0 ? .r8Unorm : .rg8Unorm)
         let status = CVMetalTextureCacheCreateTextureFromImage(
             kCFAllocatorDefault, cache, buffer, nil,
-            plane == 0 ? .r8Unorm : .rg8Unorm, w, h, plane, &cvTex)
+            fmt, w, h, plane, &cvTex)
         guard status == kCVReturnSuccess, let cvTex else { return nil }
         return CVMetalTextureGetTexture(cvTex)
     }
