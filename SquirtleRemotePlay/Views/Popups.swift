@@ -63,7 +63,7 @@ struct PopupView: View {
                                  ? "Saved account ID on this device — leave blank to reuse it."
                                  : "Find it in your PlayStation account settings. Saved only in Keychain.")
                                 .font(s.f(15, .regular)).foregroundStyle(Theme.lavender).noWrap()
-                        }.padding(.top, s.h(20))
+                        }.padding(.top, s.h(12))
                     }
                     if !status.isEmpty {
                         HStack(spacing: s.w(12)) {
@@ -100,7 +100,8 @@ struct PopupView: View {
 
     private var topSpace: CGFloat {
         switch kind {
-        case .pairing, .joinCode: return 92
+        case .pairing: return 30
+        case .joinCode: return 92
         case .guestRequest, .sessionEnded, .timesUp: return 238
         }
     }
@@ -116,8 +117,7 @@ struct PopupView: View {
     private var paragraphs: [String] {
         switch kind {
         case .pairing:
-            return ["On your PS5, go to Settings › System › Remote Play › Link Device. Enter the 8-digit code shown there.",
-                    "SharePlay must be enabled for your account, and Remote Play must be turned on. Code expires in minutes."]
+            return ["On your PS5: Settings › System › Remote Play › Link Device. Enter the 8-digit code — it expires in minutes."]
         case .joinCode:
             // Settled rule overrides stale preview text: join codes never expire.
             return ["Enter the 8-digit join code the host shared with you.",
