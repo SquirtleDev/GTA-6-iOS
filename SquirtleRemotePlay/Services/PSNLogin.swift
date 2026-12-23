@@ -1,6 +1,8 @@
 
 import Foundation
 import AuthenticationServices
+import WebKit
+import SwiftUI
 import UIKit
 
 // In-app PSN sign-in to fetch the PSN Account ID automatically.
@@ -42,6 +44,25 @@ final class PSNLogin: NSObject, ASWebAuthenticationPresentationContextProviding 
         let code = try await authorize()
         let token = try await exchange(code: code)
         return try await accountID(token: token)
+    }
+
+    var authorizeURL: URL {
+        var c = URLComponents(string: "https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/authorize")!
+        c.queryItems = [
+            .init(name: "service_entity", value: "urn:service-entity:psn"),
+            .init(name: "response_type", value: "code"),
+            .init(name: "client_id", value: clientID),
+            .init(name: "redirect_uri", value: redirectURI),
+            .init(name: "scope", value: "psn:clientapp"),
+            .init(name: "request_locale", value: "en_US"),
+            .init(name: "ui", value: "pr"),
+            .init(name: "service_logo", value: "ps"),
+            .init(name: "layout_type", value: "popup"),
+            .init(name: "smcid", value: "remoteplay"),
+            .init(name: "prompt", value: "always"),
+            .init(name: "PlatformPrivacyWs1", value: "minimal"),
+        ]
+        return c.url!
     }
 
     private func authorize() async throws -> String {
@@ -97,6 +118,11 @@ final class PSNLogin: NSObject, ASWebAuthenticationPresentationContextProviding 
         "Basic " + Data("\(clientID):\(clientSecret)".utf8).base64EncodedString()
     }
 
+    func fetchAccountID(code: String) async throws -> Data {
+        let token = try await exchange(code: code)
+        return try await accountID(token: token)
+    }
+
     private func exchange(code: String) async throws -> String {
         var req = URLRequest(url: URL(string: "https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/token")!)
         req.httpMethod = "POST"
@@ -124,5 +150,63 @@ final class PSNLogin: NSObject, ASWebAuthenticationPresentationContextProviding 
               let uid = UInt64(uidStr) else { throw LoginError.account }
         var be = uid.bigEndian
         return Data(bytes: &be, count: 8)
+    }
+}
+
+
+/// In-app Sony sign-in page. Intercepts Sony's redirect to
+/// remoteplay.dl.playstation.net/remoteplay/redirect?code=... and hands
+/// the code back. Credentials are typed only into Sony's page.
+struct PSNLoginWebView: UIViewRepresentable {
+    var onCode: (String) -> Void
+    var onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onCode: onCode) }
+    func makeUIView(context: Context) -> WKWebView {
+        let wv = WKWebView()
+        wv.navigationDelegate = context.coordinator
+        wv.load(URLRequest(url: PSNLogin.shared.authorizeURL))
+        return wv
+    }
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        let onCode: (String) -> Void
+        var done = false
+        init(onCode: @escaping (String) -> Void) { self.onCode = onCode }
+        func webView(_ webView: WKWebView,
+                     decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if let url = navigationAction.request.url,
+               url.host == "remoteplay.dl.playstation.net",
+               url.path.hasPrefix("/remoteplay/redirect"),
+               let code = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                   .queryItems?.first(where: { $0.name == "code" })?.value,
+               !done {
+                done = true
+                decisionHandler(.cancel)
+                onCode(code)
+                return
+            }
+            decisionHandler(.allow)
+        }
+    }
+}
+
+/// Full-screen Sony sign-in sheet with a close button.
+struct PSNLoginSheet: View {
+    var onCode: (String) -> Void
+    var onCancel: () -> Void
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            PSNLoginWebView(onCode: onCode, onCancel: onCancel)
+                .ignoresSafeArea()
+            Button { onCancel() } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 34))
+                    .foregroundStyle(.white, Color.black.opacity(0.55))
+            }
+            .padding(.top, 54).padding(.trailing, 18)
+        }
     }
 }
