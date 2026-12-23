@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 enum ControlType: String, Codable, CaseIterable { case playStation = "PlayStation", xbox = "Xbox", keyboardMouse = "Keyboard & Mouse" }
 enum TouchVisibility: String, Codable, CaseIterable { case autoHide = "Auto-Hide", alwaysShow = "Always Show", alwaysHidden = "Always Hidden" }
@@ -35,7 +36,19 @@ struct AppSettings: Codable, Equatable {
     /// Video aspect: "16:9" (default, black bars) / "Fill" (crop) / "Stretch".
     var aspect: String? = "16:9"
     var aspectName: String { aspect ?? "16:9" }
-    var hdr = true; var statsOverlay = false; var inputDelayCompensation = true
+    /// HDR: real — requests the PS5 H.265 HDR stream (codec 2)
+    /// regardless of the Codec row, BT.2020/PQ tagged + tonemapped
+    /// in the enhancer. Default OFF (H.265 crashed on device
+    /// before; opt in). Migration flips the old fake-default On.
+    var hdr = false; var hdrRealDefault: Bool? = nil
+    var statsOverlay = false; var inputDelayCompensation = true
+    /// Guest display name shown in host request/queue. Empty =
+    /// device name.
+    var displayName: String? = nil
+    var displayNameValue: String {
+        let n = (displayName ?? "").trimmingCharacters(in: .whitespaces)
+        return n.isEmpty ? UIDevice.current.name : String(n.prefix(24))
+    }
     /// Debug stream log over the video (Takion/network lines).
     /// Optional + nil-default = OFF even for settings saved before
     /// this row existed; logs still collect for the connecting/
@@ -118,6 +131,13 @@ enum PreviewSeed {
                     if v.frameGenTarget == nil { v.frameGenTarget = 120 }
                 }
                 v.frameGenOpticalDefault = true
+            }
+            if v.hdrRealDefault == nil {
+                // HDR was a placeholder defaulting On while doing
+                // nothing on H.264; real HDR forces H.265, so the
+                // old default must not silently switch codecs.
+                v.hdr = false
+                v.hdrRealDefault = true
             }
             if v.upscaleMetalFXDefault == nil {
                 if v.upscale == "Sharp" { v.upscale = "MetalFX" }
