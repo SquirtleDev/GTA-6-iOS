@@ -14,8 +14,17 @@ enum Popup: Identifiable {
 /// scaled by `S`): exact backdrop, SETTINGS, slanted tabs with L1/R1,
 /// section title, left list + scrollbar, right description panel, page
 /// count bottom-left, per-tab PS footer prompts bottom-right.
-/// Finger tap/scroll everywhere; controller L1/R1 switches tabs.
+/// Finger tap/scroll everywhere; controller navigates like the GTA
+/// references (D-pad/stick move, L1/R1 tabs, left/right adjust,
+/// Cross select, Circle back, Square/Triangle footer actions).
 /// Settings persist; last tab is NOT remembered (always starts on Guest).
+
+/// Reference box so the long-lived controller handler always calls
+/// closures capturing the CURRENT view state (refreshed every render).
+final class MenuNavBox {
+    var handle: ((MenuIntent) -> Void)?
+    var performRow: ((MenuIntent, Int) -> Void)?
+}
 struct ContentView: View {
     @EnvironmentObject var store: SettingsStore
     @ObservedObject var relay = RelayService.shared
@@ -28,6 +37,7 @@ struct ContentView: View {
     @State private var showStream = false
     @State private var selectedRow = 0
     @State private var toast: GTAToast?
+    @State private var navBox = MenuNavBox()
 
     init() {
         // Preview-seed screens for simulator screenshots (see PreviewSeed).
@@ -62,6 +72,7 @@ struct ContentView: View {
     var body: some View {
         GeometryReader { g in
             let s = S(g)
+            let _ = syncNavBox()
             ZStack {
                 Backdrop()
                 VStack(alignment: .leading, spacing: 0) {
@@ -70,7 +81,8 @@ struct ContentView: View {
                     tabBar(s).padding(.top, s.h(7))
                     TabContent(tab: tab, s: s, selected: $selectedRow, popup: $popup,
                                showTouchEditor: $showTouchEditor, showScheme: $showScheme,
-                               showWatch: $showWatch, showStream: $showStream)
+                               showWatch: $showWatch, showStream: $showStream,
+                               navBox: navBox)
                     Spacer(minLength: 0)
                 }
                 .padding(.leading, s.w(21) + s.safeLeading)
@@ -80,6 +92,11 @@ struct ContentView: View {
                     guestApprovalOverlay(guest, s)
                 }
             }
+        }
+        .onAppear {
+            MenuControllerNav.shared.start()
+            let box = navBox
+            MenuControllerNav.shared.onIntent = { intent in box.handle?(intent) }
         }
         .task {
             if PairedHostStore.loadAny() != nil { store.s.paired = true }
@@ -178,8 +195,74 @@ struct ContentView: View {
     private func stepTab(_ d: Int) {
         let all = Tab.allCases
         guard let i = all.firstIndex(of: tab) else { return }
-        tab = all[(i + d + all.count) % all.count]
+        tab = all[MenuNavLogic.movedTab(current: i, delta: d, count: all.count)]
         MenuSounds.shared.play(.tab)
+    }
+
+    /// Refresh the controller handler with current state every render.
+    private func syncNavBox() {
+        navBox.handle = { intent in handleMenuIntent(intent) }
+    }
+
+    private func handleMenuIntent(_ intent: MenuIntent) {
+        // Guest approval popup owns Cross/Circle while it's up.
+        if let guest = relay.pendingGuest {
+            switch intent {
+            case .cross: MenuSounds.shared.play(.popupYes); relay.approve(guest)
+            case .circle: MenuSounds.shared.play(.backCancel); relay.deny(guest)
+            default: break
+            }
+            return
+        }
+        // Streaming / guest control: pad drives the PS5, never the menu.
+        if showStream || showGuestControl { return }
+        if showWatch {
+            if intent == .circle || intent == .cross {
+                MenuSounds.shared.play(.backCancel); showWatch = false
+            }
+            return
+        }
+        if showScheme || showTouchEditor {
+            if intent == .circle {
+                MenuSounds.shared.play(.backCancel)
+                showScheme = false; showTouchEditor = false
+            }
+            return
+        }
+        if popup != nil { return } // popup handler owns intents
+        switch intent {
+        case .up:
+            selectedRow = MenuNavLogic.movedRow(current: selectedRow, delta: -1, count: rowCount)
+            MenuSounds.shared.play(.moveUp)
+        case .down:
+            selectedRow = MenuNavLogic.movedRow(current: selectedRow, delta: 1, count: rowCount)
+            MenuSounds.shared.play(.moveDown)
+        case .left, .right, .cross:
+            navBox.performRow?(intent, selectedRow)
+        case .l1: stepTab(-1)
+        case .r1: stepTab(1)
+        case .circle: back()
+        case .square: squareAction()
+        case .triangle: triangleAction()
+        }
+    }
+
+    /// Square/Triangle mirror the footer prompts of the current tab.
+    private func squareAction() {
+        switch tab {
+        case .video, .audio, .controller, .controls: restoreDefault()
+        case .host:
+            UIPasteboard.general.string = store.s.joinCode
+            MenuSounds.shared.play(.select)
+        case .guest: break
+        }
+    }
+    private func triangleAction() {
+        switch tab {
+        case .controller, .controls: restoreAll()
+        case .host: store.refreshJoinCode(); MenuSounds.shared.play(.select)
+        case .guest, .video, .audio: break
+        }
     }
 
     private func footer(_ s: S) -> some View {
@@ -201,7 +284,8 @@ struct ContentView: View {
     private var rowCount: Int {
         switch tab {
         case .guest: return 8
-        case .video, .controller: return 6
+        case .video: return 8
+        case .controller: return 6
         case .audio: return 5
         case .controls: return 9
         case .host: return 15
