@@ -299,7 +299,7 @@ struct ContentView: View {
         switch tab {
         case .guest: return 8
         case .video: return 8
-        case .controller: return 6
+        case .controller: return 7
         case .audio: return 5
         case .controls: return 9
         case .host: return 15
