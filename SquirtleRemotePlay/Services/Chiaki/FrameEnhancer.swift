@@ -9,17 +9,17 @@ import CoreVideo
 ///
 /// Upscale modes (rendered in Metal from the decoded frame):
 ///  - "Sharp":     AMD-CAS-style adaptive sharpening fragment pass.
-///  - "FSR-style": MetalFX Spatial Scaler (Apple's FSR-class spatial
-///                 upscaler) + RCAS-style sharpen; falls back to a
-///                 directional edge-adaptive shader when MetalFX is
-///                 unavailable on the device.
+///  - "MetalFX":   Apple MetalFX Spatial Scaler + RCAS sharpen.
+///  - "FSR-style": same MetalFX spatial path (FSR-class) with a
+///                 stronger sharpen; directional edge-adaptive
+///                 shader fallback when MetalFX is unavailable.
 ///  - "Bilinear":  plain linear filtering (baseline).
 /// Frame Gen modes (interpolation between decoded frames):
 ///  - "Blend · 60":  crossfade interpolation toward the target rate.
-///  - "Motion · 120": same, and with Motion Vectors on, a GPU
-///                 block-matching pass estimates per-block motion and
-///                 warps both frames before blending (real MV warp,
-///                 not a crossfade). MV off = blend at target rate.
+///  - "Motion · 120": same; with Motion Vectors on, GPU block
+///                 matching warps both frames before blending.
+///  - "Optical Flow · 120": always motion-vector warp (block-
+///                 matching optical flow), ignoring the MV toggle.
 /// Honest limits: interpolation needs the next frame, so it adds
 /// ~half a source-frame of latency; it only helps when the source
 /// fps is below the panel rate (iPhone 14 panel is 60 Hz, so a
@@ -81,6 +81,9 @@ final class FrameEnhancer: NSObject {
     private var renderedCount = 0
     private var rateWindowStart = 0.0
     private var loggedNoBenefit = false
+    private(set) var submittedCount = 0
+    private var renderedFrames = 0
+    private var firstSubmitAt = 0.0
     var aspect = "16:9"
 
     override init() {
@@ -108,6 +111,14 @@ final class FrameEnhancer: NSObject {
     func reset() {
         lock.lock(); frames = []; lock.unlock()
         motionForTime = -1
+        submittedCount = 0; renderedFrames = 0; firstSubmitAt = 0
+    }
+    func forceDisable(reason: String) {
+        guard !autoDisabled else { return }
+        autoDisabled = true
+        onLog?("enhance disabled (\(reason)) — plain path")
+        updateDisplayLink()
+        onAutoDisable?()
     }
 
     /// A decoded frame arrived (VT callback thread).
@@ -119,6 +130,8 @@ final class FrameEnhancer: NSObject {
             if dt > 0.004 && dt < 0.25 { sourceInterval = sourceInterval * 0.85 + dt * 0.15 }
         }
         lastArrival = now
+        submittedCount += 1
+        if firstSubmitAt == 0 { firstSubmitAt = now }
         frames.append((buffer, now))
         if frames.count > 4 { frames.removeFirst(frames.count - 4) }
         lock.unlock()
@@ -143,7 +156,16 @@ final class FrameEnhancer: NSObject {
         }
     }
 
-    @objc private func tick() { render() }
+    @objc private func tick() {
+        // Watchdog: decoded frames arriving but nothing ever
+        // rendered (layer/drawables broken) must not stay black.
+        if submittedCount > 0, renderedFrames == 0, firstSubmitAt > 0,
+           CACurrentMediaTime() - firstSubmitAt > 2.5 {
+            forceDisable(reason: "nothing rendered")
+            return
+        }
+        render()
+    }
 
     // MARK: - Render
 
@@ -191,14 +213,14 @@ final class FrameEnhancer: NSObject {
         let videoH = CVPixelBufferGetHeight(cur.buffer)
         let drawW = Int(metalLayer.drawableSize.width)
         let drawH = Int(metalLayer.drawableSize.height)
-        let mvOn = frameGenOn && config.motionVectors && alpha > 0.01 && alpha < 0.99
+        let mvOn = frameGenOn && (config.motionVectors || config.frameGen.hasPrefix("Optical Flow")) && alpha > 0.01 && alpha < 0.99
             && prev.time != cur.time
         if mvOn { encodeMotion(cb, prevY: prevY, curY: curY, videoW: videoW, videoH: videoH,
                                 pairTime: cur.time, device: device) }
 
         // FSR-style: MetalFX spatial scale, then sharpen quad.
         var scaled: MTLTexture?
-        if config.upscale == "FSR-style",
+        if config.upscale == "FSR-style" || config.upscale == "MetalFX",
            let fx = spatialScaler(device, videoW: videoW, videoH: videoH,
                                   drawW: drawW, drawH: drawH),
            let input = rgbTexture(device, w: videoW, h: videoH, cache: &inputTexture),
@@ -217,7 +239,7 @@ final class FrameEnhancer: NSObject {
         }
         let mode: Float = scaled != nil ? 3
             : config.upscale == "Sharp" ? 1
-            : config.upscale == "FSR-style" ? 2 : 0
+            : (config.upscale == "FSR-style" || config.upscale == "MetalFX") ? 2 : 0
         encodeQuad(cb, pipeline: pipeline, target: drawable.texture,
                    prevY: prevY, prevUV: prevUV, curY: curY, curUV: curUV,
                    alpha: alpha, mode: mode, mvOn: mvOn,
@@ -231,6 +253,7 @@ final class FrameEnhancer: NSObject {
             if ms > 0 { self.gpuEMA = self.gpuEMA == 0 ? ms : self.gpuEMA * 0.9 + ms * 0.1 }
         }
         cb.commit()
+        renderedFrames += 1
         trackPerf(now: now, panelMax: panelMax)
     }
 
