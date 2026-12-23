@@ -347,7 +347,7 @@ struct TabContent: View {
     }
 
     private var hostDesc: some View {
-        VStack(alignment: .leading, spacing: s.h(12)) {
+        VStack(alignment: .leading, spacing: s.h(9)) {
             Text("JOIN CODE").font(s.f(22, .bold)).foregroundStyle(.white).noWrap()
             Rectangle().fill(Theme.divider).frame(height: 1)
             Text("Share this code with your guest. They enter it on their device to request control of your PS5 from anywhere in the world.")
@@ -358,7 +358,7 @@ struct TabContent: View {
                 .font(s.f(19, .bold)).foregroundStyle(.white)
                 .fixedSize(horizontal: false, vertical: true)
             Text(store.s.joinCode.isEmpty ? "—" : store.s.joinCode)
-                .font(s.f(46, .bold)).foregroundStyle(.white).noWrap().padding(.top, s.h(10))
+                .font(s.f(42, .bold)).foregroundStyle(.white).noWrap().padding(.top, s.h(4))
             if seed {
                 Rectangle().fill(Theme.divider).frame(height: 1)
                 Text("GUEST REQUEST").font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
