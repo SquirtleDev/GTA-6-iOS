@@ -377,7 +377,10 @@ struct PopupView: View {
                 codeFocused = true; return
             }
             MenuSounds.shared.play(.popupYes)
-            store.s.joinCode = code
+            // Guest code is separate from your own host code — joining
+            // must not overwrite the code you host with.
+            UserDefaults.standard.set(code, forKey: "guestJoinCode")
+            RelayService.shared.join(code: code)
             dismiss()
         default:
             MenuSounds.shared.play(.popupYes)
