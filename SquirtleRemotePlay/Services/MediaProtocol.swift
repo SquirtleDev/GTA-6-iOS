@@ -50,6 +50,7 @@ enum MediaPacket {
     static let idrRequest: UInt8 = 5
     static let fec: UInt8 = 6
     static let voice: UInt8 = 7  // PCM16 mono 16k, both directions
+    static let rumble: UInt8 = 8  // host -> guest game vibration L/R 0...255
     /// FEC group: 1 XOR parity packet per 8 data fragments
     /// (~12.5% overhead, recovers any single loss per group —
     /// a lost fragment otherwise kills the whole frame, and a
@@ -190,6 +191,20 @@ enum MediaPacket {
         d.appendBE(UInt32(16000))
         d.append(pcmMono16)
         return d
+    }
+    /// Game rumble forwarded to the guest: seq + left/right motor
+    /// levels (0...255). Tiny + latest-wins on the guest (stale
+    /// seq dropped), so UDP loss just skips a level update.
+    static func rumblePacket(seq: UInt32, left: UInt8, right: UInt8) -> Data {
+        var d = Data([rumble])
+        d.appendBE(seq)
+        d.append(left); d.append(right)
+        return d
+    }
+    static func parseRumble(_ d: Data) -> (seq: UInt32, left: UInt8, right: UInt8)? {
+        guard d.count >= 7, d[d.startIndex] == rumble else { return nil }
+        let b = [UInt8](d)
+        return (readBE32(b, 1), b[5], b[6])
     }
     static func parseAudio(_ d: Data) -> (seq: UInt32, sampleRate: Int, pcm: Data)? {
         guard d.count >= 9, d[d.startIndex] == audio || d[d.startIndex] == voice else { return nil }
