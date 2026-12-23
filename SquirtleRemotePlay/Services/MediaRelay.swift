@@ -1,0 +1,809 @@
+import Foundation
+import CryptoKit
+import Darwin
+
+// MARK: - Guest media relay (M5 phase 2: video + audio)
+//
+// Host forwards the PS5's raw encoded stream to the approved guest:
+// no decode/re-encode on the host, guest decodes with the same
+// VideoSampleDecoder as the local stream. Transport is ICE-lite
+// P2P over UDP (see MediaProtocol.swift): candidates (host + STUN
+// srflx + TURN relay) exchanged over the existing encrypted MQTT
+// signaling, UDP hole-punch probes raced on every candidate pair,
+// first authenticated packet locks the path (direct preferred,
+// TURN upgraded to direct if it arrives later). Free infra only:
+// public STUN (Google/Cloudflare) + OpenRelay TURN
+// (openrelay.metered.ca, public test credentials). If both direct
+// and TURN fail (hard symmetric NAT/CGNAT + TURN unreachable) the
+// status says so plainly and input keeps working — never faked.
+// Every datagram is ChaChaPoly-encrypted with a join-code-derived
+// key; only someone with the code can inject or read media.
+// IPv4 only this phase.
+
+@MainActor
+final class MediaRelay: ObservableObject {
+    static let shared = MediaRelay()
+
+    /// Guest screen status line (video state/path/fps/bitrate).
+    @Published var guestVideoState = "Video connecting…"
+    @Published var guestVideoLive = false
+    /// Host-side status (also mirrored to the stream log).
+    @Published var hostVideoState = "Video idle"
+
+    /// Guest decode sinks (GuestControlView attaches the layer).
+    let guestDecoder = VideoSampleDecoder()
+    let guestAudio = StreamAudioPlayer()
+    var guestVolume: Float = 0.8 { didSet { guestAudio.volume = guestVolume } }
+
+    /// Set by the app: guest asked for a keyframe -> bridge.requestIDR().
+    var onIDRRequest: (() -> Void)?
+    private var lastIDRRequest = Date.distantPast
+
+    private var hostSession: MediaSession?
+    private var hostKey: String?      // code+guestID, dedupes restarts
+    private var guestSession: MediaSession?
+    private var guestKey: String?
+
+    private init() {
+        RelayService.shared.onMediaSignal = { [weak self] msg, asHost in
+            self?.handleSignal(msg, asHost: asHost)
+        }
+    }
+
+    // MARK: Host
+
+    func startHost(code: String, guestID: String) {
+        let key = code + "|" + guestID
+        guard hostKey != key else { return }
+        stopHost()
+        hostKey = key
+        hostVideoState = "Video connecting to guest…"
+        let session = MediaSession(role: .host, code: code, peerID: guestID)
+        session.onState = { [weak self] text, _ in
+            Task { @MainActor in
+                self?.hostVideoState = text
+                RelayService.shared.onHostLog?(text)
+            }
+        }
+        session.onIDRRequest = { [weak self] in
+            Task { @MainActor in self?.requestIDRThrottled() }
+        }
+        hostSession = session
+        session.start()
+    }
+
+    func stopHost() {
+        hostSession?.stop()
+        hostSession = nil
+        hostKey = nil
+        hostVideoState = "Video idle"
+    }
+
+    /// Raw Annex-B AU tap from the Chiaki bridge (chiaki thread).
+    func hostVideoFrame(_ data: Data, codec: Int) {
+        hostSession?.sendVideo(au: data, codec: codec)
+    }
+    /// PCM16 tap from the Chiaki bridge (chiaki thread).
+    func hostAudioFrame(_ data: Data, channels: Int, sampleRate: Int) {
+        hostSession?.sendAudio(pcm: data, channels: channels, sampleRate: sampleRate)
+    }
+
+    private func requestIDRThrottled() {
+        guard Date().timeIntervalSince(lastIDRRequest) > 1 else { return }
+        lastIDRRequest = Date()
+        onIDRRequest?()
+    }
+
+    // MARK: Guest
+
+    func startGuest(code: String) {
+        guard guestKey != code else { return }
+        stopGuest()
+        guestKey = code
+        guestVideoLive = false
+        guestVideoState = "Video connecting (STUN/TURN)…"
+        guestDecoder.reset()
+        guestAudio.volume = guestVolume
+        let session = MediaSession(role: .guest, code: code, peerID: nil)
+        session.guestDecoder = guestDecoder
+        session.guestAudio = guestAudio
+        session.onState = { [weak self] text, live in
+            Task { @MainActor in
+                self?.guestVideoState = text
+                if live { self?.guestVideoLive = true }
+            }
+        }
+        guestSession = session
+        session.start()
+    }
+
+    func stopGuest() {
+        guestSession?.stop()
+        guestSession = nil
+        guestKey = nil
+        guestVideoLive = false
+        guestAudio.stop()
+        guestDecoder.reset()
+    }
+
+    // MARK: Signaling (MQTT via RelayService)
+
+    private func handleSignal(_ msg: RelayMessage, asHost: Bool) {
+        switch msg.type {
+        case "media-candidates":
+            guard let cand = msg.cand else { return }
+            let list = MediaCandidate.decodeList(cand)
+            if asHost {
+                guard msg.from == hostSession?.peerID else { return }
+                hostSession?.receivePeerCandidates(list)
+            } else {
+                guestSession?.receivePeerCandidates(list)
+            }
+        case "idr-request":
+            if asHost { requestIDRThrottled() }
+        default: break
+        }
+    }
+}
+
+// MARK: - One media session (host or guest), queue-confined
+
+final class MediaSession {
+    enum Role: UInt8 { case host = 1, guest = 2 }
+    let role: Role
+    let peerID: String?
+    var onState: ((String, Bool) -> Void)?
+    var onIDRRequest: (() -> Void)?
+    var guestDecoder: VideoSampleDecoder?
+    var guestAudio: StreamAudioPlayer?
+
+    private let code: String
+    private let key: SymmetricKey
+    private let token = UInt64.random(in: .min ... .max)
+    private let queue = DispatchQueue(label: "relay.media", qos: .userInitiated)
+    private var fd: Int32 = -1
+    private var readSource: DispatchSourceRead?
+    private var timer: DispatchSourceTimer?
+    private var stopped = false
+    private var localPort: UInt16 = 0
+
+    private var localCandidates: [MediaCandidate] = []
+    private var peerCandidates: [MediaCandidate] = []
+    private enum Path: Equatable {
+        case direct(ip: String, port: UInt16)
+        case turn(peerIP: String, peerPort: UInt16)
+        var label: String {
+            switch self {
+            case .direct(let ip, _):
+                return ip.hasPrefix("192.168.") || ip.hasPrefix("10.")
+                    || ip.hasPrefix("172.") ? "direct (same WiFi)" : "direct P2P"
+            case .turn: return "via TURN relay"
+            }
+        }
+        var isDirect: Bool { if case .direct = self { return true }; return false }
+    }
+    private var lockedPath: Path?
+    private var lastPeerPacketAt = Date.distantPast
+    private var startedAt = Date()
+    private var lastLockAt: Date?
+    private var lastCandidateSignal = Date.distantPast
+    private var lastProbe = Date.distantPast
+    private var lastKeepalive = Date.distantPast
+    private var lastStatePublish = Date.distantPast
+    private var announcedFailure = false
+
+    // STUN/TURN servers (free public infra).
+    private static let stunServers = [("stun.l.google.com", UInt16(19302)),
+                                      ("stun1.l.google.com", UInt16(19302)),
+                                      ("stun.cloudflare.com", UInt16(3478))]
+    private static let turnServers = [("openrelay.metered.ca", UInt16(80)),
+                                      ("openrelay.metered.ca", UInt16(443))]
+    private static let turnUsername = "openrelayproject"
+    private static let turnPassword = "openrelayproject"
+    private var resolved: [String: String] = [:]       // host -> ip
+    private var stunTxns: [String: (ip: String, port: UInt16)] = [:]
+    private var turnTxns: [String: (ip: String, port: UInt16)] = [:]
+    private struct TurnAllocation {
+        var serverIP: String; var serverPort: UInt16
+        var relayIP: String; var relayPort: UInt16
+        var realm: String; var nonce: String
+        var expiresAt: Date
+        var permissionIPs: Set<String> = []
+        var permissionExpiresAt = Date.distantPast
+    }
+    private var turn: TurnAllocation?
+    private var turnRealmNonce: [String: (realm: String, nonce: String)] = [:]  // server ip:port
+    private var turnFailed = false
+    private var lastTurnAttempt = Date.distantPast
+
+    // Media state
+    private var frameID: UInt32 = 0
+    private var audioSeq: UInt32 = 0
+    private let reassembler = AUReassembler()
+    private var guestAudioRate = 0
+    private var bytesWindow = 0
+    private var framesWindow = 0
+    private var windowStart = Date()
+    private var bitrateMbps = 0.0
+    private var fps = 0
+    private var droppedNoPath = 0
+    private var lastIDRFromGuest = Date.distantPast
+
+    init(role: Role, code: String, peerID: String?) {
+        self.role = role
+        self.code = code
+        self.peerID = peerID
+        self.key = SymmetricKey(data: SHA256.hash(
+            data: Data("squirtle-media-key:\(code)".utf8)))
+    }
+
+    func start() {
+        queue.async { [weak self] in self?.startOnQueue() }
+    }
+    func stop() {
+        queue.async { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.stopped = true
+            self.timer?.cancel()
+            self.readSource?.cancel()
+            if self.fd >= 0 { close(self.fd); self.fd = -1 }
+        }
+    }
+
+    private func startOnQueue() {
+        startedAt = Date()
+        fd = socket(AF_INET, SOCK_DGRAM, 0)
+        guard fd >= 0 else { publishState("Video failed: no UDP socket", live: false); return }
+        var rcvbuf: Int32 = 1 << 20
+        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf,
+                   socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = INADDR_ANY
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0 else { publishState("Video failed: UDP bind", live: false); return }
+        var actual = sockaddr_in()
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        withUnsafeMutablePointer(to: &actual) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                _ = getsockname(fd, $0, &len)
+            }
+        }
+        localPort = UInt16(bigEndian: actual.sin_port)
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+
+        for ip in Self.localIPv4Addresses() {
+            localCandidates.append(MediaCandidate(kind: .host, ip: ip, port: localPort))
+        }
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        source.setEventHandler { [weak self] in self?.receiveAvailable() }
+        source.resume()
+        readSource = source
+
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + 0.1, repeating: 0.1)
+        t.setEventHandler { [weak self] in self?.tick() }
+        t.resume()
+        timer = t
+
+        signalCandidates(force: true)
+        gatherSTUNAndTURN()
+    }
+
+    // MARK: Candidate gathering
+
+    private func resolve(_ host: String) -> String? {
+        if let ip = resolved[host] { return ip }
+        var hints = addrinfo()
+        hints.ai_family = AF_INET
+        hints.ai_socktype = SOCK_DGRAM
+        var result: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, nil, &hints, &result) == 0, let first = result else {
+            return nil
+        }
+        defer { freeaddrinfo(result) }
+        var cursor: UnsafeMutablePointer<addrinfo>? = first
+        while let node = cursor {
+            if let sa = node.pointee.ai_addr {
+                let ip = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                    String(cString: inet_ntoa($0.pointee.sin_addr))
+                }
+                resolved[host] = ip
+                return ip
+            }
+            cursor = node.pointee.ai_next
+        }
+        return nil
+    }
+
+    private func gatherSTUNAndTURN() {
+        for (host, port) in Self.stunServers {
+            guard let ip = resolve(host) else { continue }
+            let txn = Self.randomTxn()
+            stunTxns[Self.txnKey(txn)] = (ip, port)
+            sendRaw(STUN.build(type: STUN.bindingRequest, transactionID: txn),
+                    ip: ip, port: port)
+        }
+        attemptTURN()
+    }
+
+    private func attemptTURN() {
+        guard turn == nil else { return }
+        lastTurnAttempt = Date()
+        for (host, port) in Self.turnServers {
+            guard let ip = resolve(host) else { continue }
+            let serverKey = "\(ip):\(port)"
+            let txn = Self.randomTxn()
+            turnTxns[Self.txnKey(txn)] = (ip, port)
+            let auth = turnRealmNonce[serverKey]
+            sendRaw(STUN.allocateRequest(
+                transactionID: txn,
+                username: auth == nil ? nil : Self.turnUsername,
+                realm: auth?.realm, nonce: auth?.nonce,
+                password: Self.turnPassword), ip: ip, port: port)
+        }
+    }
+
+    private static func randomTxn() -> [UInt8] {
+        (0..<12).map { _ in UInt8.random(in: 0...255) }
+    }
+    private static func txnKey(_ txn: [UInt8]) -> String {
+        txn.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func localIPv4Addresses() -> [String] {
+        var out: [String] = []
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return out }
+        defer { freeifaddrs(ifaddr) }
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let node = cursor {
+            let ifa = node.pointee
+            if let sa = ifa.ifa_addr, sa.pointee.sa_family == sa_family_t(AF_INET),
+               ifa.ifa_flags & UInt32(IFF_UP) != 0,
+               ifa.ifa_flags & UInt32(IFF_LOOPBACK) == 0 {
+                let ip = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                    String(cString: inet_ntoa($0.pointee.sin_addr))
+                }
+                if !out.contains(ip) { out.append(ip) }
+            }
+            cursor = ifa.ifa_next
+        }
+        return out
+    }
+
+    // MARK: Signaling out (MQTT, via RelayService)
+
+    private func signalCandidates(force: Bool = false) {
+        guard force || Date().timeIntervalSince(lastCandidateSignal) > 3 else { return }
+        lastCandidateSignal = Date()
+        let cand = MediaCandidate.encodeList(localCandidates)
+        let asHost = role == .host
+        let peer = peerID
+        Task { @MainActor in
+            let relay = RelayService.shared
+            let to = asHost ? peer : relay.hostSessionID
+            relay.sendMediaSignal(RelayMessage(
+                type: "media-candidates", from: relay.relaySessionID,
+                to: to, cand: cand), asHost: asHost)
+        }
+    }
+
+    func receivePeerCandidates(_ list: [MediaCandidate]) {
+        queue.async { [weak self] in
+            guard let self, !self.stopped else { return }
+            let new = list.filter { !self.peerCandidates.contains($0) }
+            self.peerCandidates += new
+            if !new.isEmpty {
+                self.ensureTurnPermissions()
+                self.probe()
+                // Answer with our candidates too (guest may have
+                // signaled before host media started).
+                self.signalCandidates(force: true)
+            }
+        }
+    }
+
+    // MARK: Probing / locking
+
+    private func probe() {
+        guard lockedPath == nil || !(lockedPath?.isDirect ?? true) else { return }
+        lastProbe = Date()
+        let hello = encrypt(MediaPacket.helloPacket(role: role.rawValue, token: token))
+        for cand in peerCandidates {
+            switch cand.kind {
+            case .host, .srflx:
+                sendRaw(hello, ip: cand.ip, port: cand.port)
+            case .relay:
+                if let turn {
+                    if let wrapped = STUN.sendIndication(
+                        transactionID: Self.randomTxn(), peerIP: cand.ip,
+                        peerPort: cand.port, payload: hello) {
+                        sendRaw(wrapped, ip: turn.serverIP, port: turn.serverPort)
+                    }
+                } else {
+                    // No allocation yet: direct hello to the relay
+                    // address can still land if peer permissioned us.
+                    sendRaw(hello, ip: cand.ip, port: cand.port)
+                }
+            }
+        }
+    }
+
+    private func ensureTurnPermissions() {
+        guard let turn else { return }
+        let ips = Set(peerCandidates.map(\.ip)).subtracting(turn.permissionIPs)
+        let expired = Date() > turn.permissionExpiresAt
+        guard !ips.isEmpty || expired else { return }
+        var updated = turn
+        let targets = expired ? Set(peerCandidates.map(\.ip)) : ips
+        for ip in targets {
+            if let req = STUN.createPermissionRequest(
+                transactionID: Self.randomTxn(), peerIP: ip, peerPort: 0,
+                username: Self.turnUsername, realm: turn.realm,
+                nonce: turn.nonce, password: Self.turnPassword) {
+                sendRaw(req, ip: turn.serverIP, port: turn.serverPort)
+            }
+            updated.permissionIPs.insert(ip)
+        }
+        updated.permissionExpiresAt = Date().addingTimeInterval(240)
+        self.turn = updated
+    }
+
+    private func lock(_ path: Path) {
+        let wasLocked = lockedPath != nil
+        lockedPath = path
+        lastPeerPacketAt = Date()
+        lastLockAt = Date()
+        announcedFailure = false
+        if !wasLocked || path.isDirect {
+            publishState(stateText(), live: role == .guest && reassembler.framesReleased > 0)
+            if role == .host { onIDRRequest?() }  // guest needs a keyframe now
+            if role == .guest { sendIDRRequest() }
+        }
+    }
+
+    private func unlock(reason: String) {
+        guard lockedPath != nil else { return }
+        lockedPath = nil
+        publishState(reason, live: false)
+        probe()
+    }
+
+    // MARK: Sending media (host)
+
+    func sendVideo(au: Data, codec: Int) {
+        queue.async { [weak self] in
+            guard let self, !self.stopped, self.role == .host else { return }
+            guard self.lockedPath != nil else { self.droppedNoPath += 1; return }
+            self.frameID &+= 1
+            let keyframe = MediaPacket.isKeyframe(annexB: au, codec: codec)
+            let pts = UInt32(truncatingIfNeeded:
+                Int(Date().timeIntervalSince1970 * 1000))
+            for fragment in MediaPacket.fragmentVideo(
+                au: au, codec: codec, keyframe: keyframe,
+                frameID: self.frameID, ptsMs: pts) {
+                self.sendMedia(self.encrypt(fragment))
+            }
+            self.bytesWindow += au.count
+            self.framesWindow += 1
+        }
+    }
+
+    func sendAudio(pcm: Data, channels: Int, sampleRate: Int) {
+        queue.async { [weak self] in
+            guard let self, !self.stopped, self.role == .host,
+                  self.lockedPath != nil else { return }
+            let (mono, rate) = MediaPacket.downmixMono(
+                pcm: pcm, channels: channels, sampleRate: sampleRate)
+            guard !mono.isEmpty else { return }
+            self.audioSeq &+= 1
+            self.sendMedia(self.encrypt(MediaPacket.audioPacket(
+                seq: self.audioSeq, sampleRate: rate, pcmMono16: mono)))
+            self.bytesWindow += mono.count
+        }
+    }
+
+    private func sendMedia(_ datagram: Data) {
+        guard let path = lockedPath else { return }
+        switch path {
+        case .direct(let ip, let port):
+            sendRaw(datagram, ip: ip, port: port)
+        case .turn(let peerIP, let peerPort):
+            guard let turn,
+                  let wrapped = STUN.sendIndication(
+                    transactionID: Self.randomTxn(), peerIP: peerIP,
+                    peerPort: peerPort, payload: datagram) else { return }
+            sendRaw(wrapped, ip: turn.serverIP, port: turn.serverPort)
+        }
+    }
+
+    private func sendIDRRequest() {
+        // UDP if locked, MQTT as backup (QoS0 either way, throttled
+        // host-side). Guest -> host only.
+        if lockedPath != nil { sendMedia(encrypt(MediaPacket.idrPacket())) }
+        Task { @MainActor in
+            let relay = RelayService.shared
+            relay.sendMediaSignal(RelayMessage(
+                type: "idr-request", from: relay.relaySessionID,
+                to: relay.hostSessionID), asHost: false)
+        }
+    }
+
+    // MARK: Receiving
+
+    private func receiveAvailable() {
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        while true {
+            var src = sockaddr_in()
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let n = buffer.withUnsafeMutableBufferPointer { buf in
+                withUnsafeMutablePointer(to: &src) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        recvfrom(fd, buf.baseAddress, buf.count, 0, $0, &len)
+                    }
+                }
+            }
+            if n <= 0 { return }
+            let data = Data(buffer[0..<n])
+            let ip = String(cString: inet_ntoa(src.sin_addr))
+            let port = UInt16(bigEndian: src.sin_port)
+            handleDatagram(data, fromIP: ip, fromPort: port)
+        }
+    }
+
+    private func handleDatagram(_ data: Data, fromIP: String, fromPort: UInt16) {
+        if STUN.isSTUN(data), let msg = STUN.parse(data) {
+            handleSTUN(msg, fromIP: fromIP, fromPort: fromPort)
+            return
+        }
+        handleMedia(data, path: .direct(ip: fromIP, port: fromPort))
+    }
+
+    private func handleSTUN(_ msg: STUN.Message, fromIP: String, fromPort: UInt16) {
+        switch msg.type {
+        case STUN.bindingSuccess:
+            guard stunTxns[Self.txnKey(msg.transactionID)] != nil else { return }
+            let mapped = msg.attr(0x0020).flatMap {
+                STUN.xorAddress($0, transactionID: msg.transactionID)
+            } ?? msg.attr(0x0001).flatMap { STUN.mappedAddress($0) }
+            guard let mapped else { return }
+            let cand = MediaCandidate(kind: .srflx, ip: mapped.ip, port: mapped.port)
+            if !localCandidates.contains(cand) {
+                localCandidates.append(cand)
+                signalCandidates(force: true)
+            }
+        case STUN.allocateError:
+            guard let server = turnTxns[Self.txnKey(msg.transactionID)],
+                  let realmData = msg.attr(0x0014),
+                  let nonceData = msg.attr(0x0015),
+                  let realm = String(data: realmData, encoding: .utf8),
+                  let nonce = String(data: nonceData, encoding: .utf8) else {
+                turnFailed = true
+                return
+            }
+            // 401 challenge: retry authenticated (also covers stale nonce).
+            turnRealmNonce["\(server.ip):\(server.port)"] = (realm, nonce)
+            if var t = turn, t.serverIP == server.ip, t.serverPort == server.port {
+                t.realm = realm; t.nonce = nonce; turn = t
+            }
+            let txn = Self.randomTxn()
+            turnTxns[Self.txnKey(txn)] = server
+            sendRaw(STUN.allocateRequest(
+                transactionID: txn, username: Self.turnUsername,
+                realm: realm, nonce: nonce, password: Self.turnPassword),
+                ip: server.ip, port: server.port)
+        case STUN.allocateSuccess, STUN.refreshSuccess:
+            guard let server = turnTxns[Self.txnKey(msg.transactionID)] else { return }
+            let relayed = msg.attr(0x0016).flatMap {
+                STUN.xorAddress($0, transactionID: msg.transactionID)
+            }
+            let lifetime = msg.attr(0x000D).map {
+                Int(MediaPacket.readBE32([UInt8]($0), 0))
+            } ?? 600
+            if let relayed {
+                let auth = turnRealmNonce["\(server.ip):\(server.port)"]
+                if turn == nil || turn?.serverIP == server.ip {
+                    turn = TurnAllocation(
+                        serverIP: server.ip, serverPort: server.port,
+                        relayIP: relayed.ip, relayPort: relayed.port,
+                        realm: auth?.realm ?? turn?.realm ?? "",
+                        nonce: auth?.nonce ?? turn?.nonce ?? "",
+                        expiresAt: Date().addingTimeInterval(Double(lifetime)),
+                        permissionIPs: turn?.permissionIPs ?? [],
+                        permissionExpiresAt: turn?.permissionExpiresAt ?? .distantPast)
+                    let cand = MediaCandidate(kind: .relay, ip: relayed.ip,
+                                              port: relayed.port)
+                    if !localCandidates.contains(cand) {
+                        localCandidates.append(cand)
+                        signalCandidates(force: true)
+                    }
+                    ensureTurnPermissions()
+                    probe()
+                }
+            } else if var t = turn {
+                t.expiresAt = Date().addingTimeInterval(Double(lifetime))
+                turn = t
+            }
+        case STUN.dataIndication:
+            guard let unwrapped = STUN.parseDataIndication(msg) else { return }
+            handleMedia(unwrapped.payload,
+                        path: .turn(peerIP: unwrapped.ip, peerPort: unwrapped.port))
+        default:
+            break
+        }
+    }
+
+    private func handleMedia(_ datagram: Data, path: Path) {
+        guard let plain = decrypt(datagram), let type = plain.first else { return }
+        // Authenticated (knows the join code). Lock/upgrade path.
+        if lockedPath == nil {
+            lock(path)
+        } else if lockedPath == path {
+            lastPeerPacketAt = Date()
+        } else if path.isDirect, !(lockedPath?.isDirect ?? false) {
+            lock(path)  // upgrade TURN -> direct
+        }
+        switch type {
+        case MediaPacket.hello:
+            break  // liveness handled above
+        case MediaPacket.video where role == .guest:
+            guard let fragment = MediaPacket.parseVideo(plain) else { return }
+            bytesWindow += plain.count
+            let frames = reassembler.feed(fragment, now: Date().timeIntervalSince1970)
+            deliver(frames)
+            if reassembler.needsKeyframe,
+               Date().timeIntervalSince(lastIDRFromGuest) > 1 {
+                lastIDRFromGuest = Date()
+                sendIDRRequest()
+            }
+        case MediaPacket.audio where role == .guest:
+            guard let audio = MediaPacket.parseAudio(plain) else { return }
+            if audio.sampleRate != guestAudioRate {
+                guestAudioRate = audio.sampleRate
+                guestAudio?.setHeader(channels: 1, sampleRate: audio.sampleRate)
+            }
+            guestAudio?.enqueuePCM16(audio.pcm)
+        case MediaPacket.ack where role == .host:
+            break
+        case MediaPacket.idrRequest where role == .host:
+            onIDRRequest?()
+        default:
+            break
+        }
+    }
+
+    private func deliver(_ frames: [AUReassembler.Frame]) {
+        for frame in frames {
+            framesWindow += 1
+            if guestDecoder?.enqueue(annexB: frame.au, codec: frame.codec) == false,
+               Date().timeIntervalSince(lastIDRFromGuest) > 1 {
+                lastIDRFromGuest = Date()
+                sendIDRRequest()
+            }
+        }
+        if !frames.isEmpty {
+            publishState(stateText(), live: true)
+        }
+    }
+
+    // MARK: Tick: probes, keepalive, timeouts, refresh, stats
+
+    private func tick() {
+        guard !stopped else { return }
+        let now = Date()
+        // Stats window (1 s)
+        if now.timeIntervalSince(windowStart) >= 1 {
+            bitrateMbps = Double(bytesWindow) * 8 / 1_000_000
+            fps = framesWindow
+            bytesWindow = 0; framesWindow = 0; windowStart = now
+            if lockedPath != nil { publishState(stateText(), live: role == .guest && reassembler.framesReleased > 0) }
+        }
+        // Re-signal candidates until locked; probe pairs.
+        if lockedPath == nil {
+            signalCandidates()
+            if now.timeIntervalSince(lastProbe) > 0.2 { probe() }
+            // Retry STUN/TURN gathering if nothing arrived.
+            if turn == nil, now.timeIntervalSince(lastTurnAttempt) > 6 {
+                gatherSTUNAndTURN()
+            }
+            let reference = lastLockAt ?? startedAt
+            if now.timeIntervalSince(reference) > 15, !announcedFailure {
+                announcedFailure = true
+                publishState(role == .guest
+                    ? "Video P2P failed (NAT blocks direct, TURN unreachable) — input still works, retrying…"
+                    : "Guest video P2P failed (NAT/TURN) — input still works, retrying…",
+                    live: false)
+            }
+        } else {
+            // Keepalive hello (NAT binding + liveness) + guest ack.
+            if now.timeIntervalSince(lastKeepalive) > 1 {
+                lastKeepalive = now
+                sendMedia(encrypt(MediaPacket.helloPacket(role: role.rawValue, token: token)))
+                if role == .guest {
+                    sendMedia(encrypt(MediaPacket.ackPacket(
+                        lastFrame: 0,
+                        framesReceived: UInt32(clamping: reassembler.framesReleased))))
+                }
+            }
+            if now.timeIntervalSince(lastPeerPacketAt) > 4 {
+                unlock(reason: role == .guest
+                    ? "Video reconnecting…" : "Guest video reconnecting…")
+            }
+        }
+        // TURN refresh before expiry.
+        if let turn, now > turn.expiresAt.addingTimeInterval(-120) {
+            let txn = Self.randomTxn()
+            turnTxns[Self.txnKey(txn)] = (turn.serverIP, turn.serverPort)
+            sendRaw(STUN.refreshRequest(
+                transactionID: txn, username: Self.turnUsername,
+                realm: turn.realm, nonce: turn.nonce,
+                password: Self.turnPassword),
+                ip: turn.serverIP, port: turn.serverPort)
+            var t = turn
+            t.expiresAt = now.addingTimeInterval(300)  // avoid spam; success updates
+            self.turn = t
+        }
+        ensureTurnPermissions()
+        if role == .guest {
+            let frames = reassembler.tick(now: now.timeIntervalSince1970)
+            deliver(frames)
+        }
+    }
+
+    private func stateText() -> String {
+        guard let path = lockedPath else {
+            return role == .guest ? "Video connecting (NAT punch)…"
+                                  : "Video connecting to guest…"
+        }
+        if role == .guest {
+            if reassembler.framesReleased == 0 {
+                return "Video connected \(path.label) — waiting for host stream…"
+            }
+            return String(format: "Video LIVE %@ · %d fps · %.1f Mbps",
+                          path.label, fps, bitrateMbps)
+        }
+        return String(format: "Guest video %@ · %d fps · %.1f Mbps",
+                      path.label, fps, bitrateMbps)
+    }
+
+    private func publishState(_ text: String, live: Bool) {
+        guard Date().timeIntervalSince(lastStatePublish) > 0.4 || live else { return }
+        lastStatePublish = Date()
+        onState?(text, live)
+    }
+
+    // MARK: Crypto + raw UDP
+
+    private func encrypt(_ plain: Data) -> Data {
+        (try? ChaChaPoly.seal(plain, using: key).combined) ?? Data()
+    }
+    private func decrypt(_ datagram: Data) -> Data? {
+        guard let box = try? ChaChaPoly.SealedBox(combined: datagram) else { return nil }
+        return try? ChaChaPoly.open(box, using: key)
+    }
+
+    private func sendRaw(_ data: Data, ip: String, port: UInt16) {
+        guard fd >= 0, !data.isEmpty else { return }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr.s_addr = inet_addr(ip)
+        data.withUnsafeBytes { raw in
+            _ = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    sendto(fd, raw.baseAddress, data.count, 0, $0,
+                           socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+        }
+    }
+}
