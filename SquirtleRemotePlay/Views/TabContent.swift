@@ -123,8 +123,8 @@ struct TabContent: View {
         cycleRow("Codec", Binding(get: { store.s.codecName },
                                   set: { store.s.codec = $0 }),
                  ["H.264", "H.265"], 1)
-        cycleRow("Upscale", $store.s.upscale, ["Off", "FSR-style", "Sharp", "Bilinear"], 2)
-        cycleRow("Frame Gen", $store.s.frameGen, ["Off", "Blend · 60", "Motion · 120"], 3)
+        cycleRow("Upscale", $store.s.upscale, ["Off", "MetalFX", "FSR-style", "Sharp", "Bilinear"], 2)
+        cycleRow("Frame Gen", $store.s.frameGen, ["Off", "Blend · 60", "Motion · 120", "Optical Flow · 120"], 3)
         toggleRow("HDR", $store.s.hdr, 4)
         toggleRow("Stream Log", Binding(get: { store.s.streamLogShown },
                                         set: { store.s.streamLog = $0 }), 5)
@@ -330,9 +330,9 @@ struct TabContent: View {
         case (.video, 1): navCycle({ store.s.codecName }, { store.s.codec = $0 },
                                    ["H.264", "H.265"], dir)
         case (.video, 2): navCycle({ store.s.upscale }, { store.s.upscale = $0 },
-                                   ["Off", "FSR-style", "Sharp", "Bilinear"], dir)
+                                   ["Off", "MetalFX", "FSR-style", "Sharp", "Bilinear"], dir)
         case (.video, 3): navCycle({ store.s.frameGen }, { store.s.frameGen = $0 },
-                                   ["Off", "Blend · 60", "Motion · 120"], dir)
+                                   ["Off", "Blend · 60", "Motion · 120", "Optical Flow · 120"], dir)
         case (.video, 4): navToggle({ store.s.hdr }, { store.s.hdr = $0 }, intent)
         case (.video, 5): navToggle({ store.s.streamLogShown },
                                     { store.s.streamLog = $0 }, intent)
@@ -603,12 +603,12 @@ struct TabContent: View {
                      "H.264 is the default. H.265 is smaller and cleaner if it works on your connection. HDR needs H.265."], true)
         case (.video, 2):
             return ("UPSCALE",
-                    ["Real GPU upscale: Sharp = adaptive sharpening, FSR-style = MetalFX spatial scaler + sharpen, Bilinear = plain smoothing.",
+                    ["Real GPU upscale: Sharp = CAS adaptive sharpening (default), MetalFX/FSR-style = Apple MetalFX spatial scaler + sharpen, Bilinear = plain smoothing.",
                      "Costs battery. Auto-Disable If Slow falls back if the phone can't keep up."], true)
         case (.video, 3):
             return ("FRAME GEN",
                     ["Real interpolation between decoded frames toward the target rate. Helps most on 30fps streams; adds about half a frame of delay.",
-                     "Your panel caps it (iPhone 14 = 60Hz). Motion Vectors on = movement-warped frames instead of crossfade."], true)
+                     "Your panel caps it (iPhone 14 = 60Hz). Optical Flow = always movement-warped; Motion + Motion Vectors toggle does the same."], true)
         case (.video, 4):
             return ("HDR", ["High dynamic range from the PS5 stream.",
                             "Needs an HDR game and display to show a difference."], true)
