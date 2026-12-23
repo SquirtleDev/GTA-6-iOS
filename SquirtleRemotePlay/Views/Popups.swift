@@ -1,42 +1,67 @@
 import SwiftUI
 
-/// Pink-palm popup style. PAIR/CANCEL etc. are finger-tappable AND
-/// controller-selectable. Popup open is silent.
+/// Pink-palm popup style, 1:1 with previews: content starts at design
+/// x=295, big condensed title with pink divider, body text, 8 code lines
+/// (digits on lines, no boxes, pink active line + cursor), prompts
+/// bottom-right finger-tappable AND controller-selectable. Popup open
+/// is silent. Sizes are design units scaled by S.
 struct PopupView: View {
     @EnvironmentObject var store: SettingsStore
     @Environment(\.dismiss) var dismiss
     let kind: Popup
-    @State private var code = ""
+    @State private var code: String
     @FocusState private var codeFocused: Bool
 
+    init(kind: Popup) {
+        self.kind = kind
+        // Preview example digits for simulator screenshots only.
+        _code = State(initialValue: PreviewSeed.enabled ? "482" : "")
+    }
+
     var body: some View {
-        ZStack {
-            Backdrop()
-            VStack(alignment: .leading, spacing: 14) {
-                Spacer()
-                Text(title).font(Theme.font(34, .bold)).foregroundStyle(.white)
-                Text(bodyText).font(Theme.font(18, .regular)).foregroundStyle(Theme.lavender)
-                    .fixedSize(horizontal: false, vertical: true)
-                if kind == .pairing || kind == .joinCode { codeLines }
-                if kind == .guestRequest { guestCard }
-                HStack(spacing: 28) {
-                    Spacer()
-                    if kind == .guestRequest {
-                        FooterPrompt(label: "APPROVE", symbol: "✕") { confirm() }
-                        FooterPrompt(label: "DENY", symbol: "○") { cancel() }
-                    } else if kind == .sessionEnded || kind == .timesUp {
-                        FooterPrompt(label: "OK", symbol: "✕") { confirm() }
-                    } else {
-                        FooterPrompt(label: kind == .pairing ? "PAIR" : "JOIN", symbol: "✕") { confirm() }
-                        FooterPrompt(label: "CANCEL", symbol: "○") { cancel() }
+        GeometryReader { g in
+            let s = S(g.size)
+            ZStack {
+                Backdrop(resource: "popup-backdrop")
+                VStack(alignment: .leading, spacing: 0) {
+                    Spacer().frame(height: s.h(topSpace))
+                    Text(title).font(s.f(40, .bold)).foregroundStyle(.white).noWrap()
+                    Rectangle().fill(Theme.pink.opacity(0.8))
+                        .frame(width: s.w(420), height: max(1, s.h(1.5)))
+                        .padding(.top, s.h(6)).padding(.bottom, s.h(20))
+                    if kind == .guestRequest { guestCard(s).padding(.bottom, s.h(28)) }
+                    ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, p in
+                        Text(p).font(s.f(20, .regular)).foregroundStyle(.white.opacity(0.92))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(width: s.w(430), alignment: .leading)
+                            .padding(.bottom, s.h(22))
                     }
+                    if kind == .pairing || kind == .joinCode {
+                        codeLines(s).padding(.top, s.h(10))
+                        Text("Tap the lines and type the code with your iPhone keyboard.")
+                            .font(s.f(16, .regular)).foregroundStyle(Theme.lavender).noWrap()
+                            .padding(.top, s.h(18))
+                    }
+                    Spacer()
+                    HStack(spacing: s.w(36)) {
+                        Spacer()
+                        prompts(s)
+                    }
+                    .padding(.trailing, s.w(24)).padding(.bottom, s.h(20))
                 }
-                Spacer()
-            }.padding(.horizontal, 64)
+                .padding(.leading, s.w(295))
+            }
         }
+        .ignoresSafeArea()
         .onAppear { if kind == .pairing || kind == .joinCode { codeFocused = true } }
     }
 
+    private var topSpace: CGFloat {
+        switch kind {
+        case .pairing, .joinCode: return 92
+        case .guestRequest, .sessionEnded, .timesUp: return 238
+        }
+    }
     private var title: String {
         switch kind {
         case .pairing: return "PAIR WITH PS5"
@@ -46,32 +71,60 @@ struct PopupView: View {
         case .timesUp: return "TIME'S UP"
         }
     }
-    private var bodyText: String {
+    private var paragraphs: [String] {
         switch kind {
         case .pairing:
-            return "On your PS5: Settings → System → Remote Play → Link Device. SharePlay must be enabled for your account, and Remote Play must be turned on. Code expires in minutes."
+            return ["On your PS5, go to Settings › System › Remote Play › Link Device. Enter the 8-digit code shown there.",
+                    "SharePlay must be enabled for your account, and Remote Play must be turned on. Code expires in minutes."]
         case .joinCode:
-            return "Enter the 8-digit join code the host shared with you. The host has to approve your request before you can play GTA 6."
+            // Settled rule overrides stale preview text: join codes never expire.
+            return ["Enter the 8-digit join code the host shared with you.",
+                    "The host has to approve your request before you can play. Codes never expire — refreshing kills the old code."]
         case .guestRequest:
-            return "A guest wants to control your GTA 6 session."
+            return ["GuestPlayer wants to control your PS5.\nApprove to let them play. You can kick them anytime."]
         case .sessionEnded:
-            return "Your session has ended."
+            return ["The host ended the session.",
+                    "Thanks for playing. Ask the host for a code to join again."]
         case .timesUp:
-            return "u ran outta time."
+            return ["u ran outta time.",
+                    "Thanks for playing. Ask the host for a code to join again."]
         }
     }
-    /// 8 lines, digits sit on top of each line — no boxes. iPhone keyboard pops up.
-    private var codeLines: some View {
-        ZStack {
-            HStack(spacing: 18) {
+
+    @ViewBuilder private func prompts(_ s: S) -> some View {
+        switch kind {
+        case .guestRequest:
+            FooterPrompt(label: "APPROVE", symbol: "✕", s: s) { confirm() }
+            FooterPrompt(label: "DENY", symbol: "○", s: s) { cancel() }
+        case .sessionEnded, .timesUp:
+            FooterPrompt(label: "OK", symbol: "✕", s: s) { confirm() }
+        case .pairing:
+            FooterPrompt(label: "PAIR", symbol: "✕", s: s) { confirm() }
+            FooterPrompt(label: "CANCEL", symbol: "○", s: s) { cancel() }
+        case .joinCode:
+            FooterPrompt(label: "JOIN", symbol: "✕", s: s) { confirm() }
+            FooterPrompt(label: "CANCEL", symbol: "○", s: s) { cancel() }
+        }
+    }
+
+    /// 8 lines, digits sit on top of each line — no boxes. Pink active
+    /// line with cursor. iPhone number pad pops up.
+    private func codeLines(_ s: S) -> some View {
+        ZStack(alignment: .leading) {
+            HStack(spacing: s.w(14)) {
                 ForEach(0..<8, id: \.self) { i in
-                    VStack(spacing: 4) {
-                        Text(i < code.count ? String(Array(code)[i]) : " ")
-                            .font(Theme.font(34, .bold)).foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
+                    VStack(spacing: s.h(4)) {
+                        ZStack {
+                            Text(i < code.count ? String(Array(code)[i]) : " ")
+                                .font(s.f(34, .bold)).foregroundStyle(.white)
+                            if i == code.count {
+                                Rectangle().fill(Theme.pink)
+                                    .frame(width: max(1.5, s.w(2.5)), height: s.h(38))
+                            }
+                        }.frame(width: s.w(42), height: s.h(42))
                         Rectangle()
-                            .fill(i == code.count ? Theme.pink : Color.white.opacity(0.6))
-                            .frame(width: 44, height: 3)
+                            .fill(i == code.count ? Theme.pink : Color.white.opacity(0.75))
+                            .frame(width: s.w(42), height: max(1.5, s.h(i == code.count ? 3.5 : 2)))
                     }
                 }
             }
@@ -83,17 +136,21 @@ struct PopupView: View {
                 }
         }.contentShape(Rectangle()).onTapGesture { codeFocused = true }
     }
-    private var guestCard: some View {
-        HStack(spacing: 14) {
-            Circle().fill(Theme.tabFill).frame(width: 56, height: 56)
-                .overlay(Image(systemName: "person.fill").foregroundStyle(.white))
-            VStack(alignment: .leading, spacing: 2) {
-                Text("GuestPlayer").font(Theme.font(20, .bold)).foregroundStyle(.white)
-                Text("DualSense connected · 84 ms").font(Theme.font(16))
-                    .foregroundStyle(Theme.muted)
+
+    private func guestCard(_ s: S) -> some View {
+        HStack(spacing: s.w(22)) {
+            ZStack {
+                Circle().stroke(Theme.pink, lineWidth: max(1.5, s.h(2.5)))
+                Text("G").font(s.f(30, .bold)).foregroundStyle(.white)
+            }.frame(width: s.h(64), height: s.h(64))
+            VStack(alignment: .leading, spacing: s.h(4)) {
+                Text("GuestPlayer").font(s.f(26, .bold)).foregroundStyle(.white).noWrap()
+                Text("DualSense connected · 84 ms").font(s.f(19, .regular))
+                    .foregroundStyle(Theme.lavender).noWrap()
             }
         }
     }
+
     private func confirm() {
         MenuSounds.shared.play(.popupYes)
         if kind == .pairing, code.count == 8 { store.s.paired = true }
