@@ -27,6 +27,9 @@ struct StreamView: View {
     @State private var needsPIN = false
     @State private var logs: [String] = []
     @State private var lastLogAppendAt = Date.distantPast
+    @State private var statsText = ""
+    @State private var reconnectAttempts = 0
+    @State private var manualStop = false
 
     private var xbox: Bool { store.s.controlType == .xbox }
     private var scale: CGFloat { CGFloat(store.s.buttonSize) / 7 }
@@ -74,7 +77,7 @@ struct StreamView: View {
                         }.buttonStyle(.plain)
                         Spacer().allowsHitTesting(false)
                         if connected {
-                            Text("\(store.s.quality) · \(store.s.codecName)").font(s.hf(16))
+                            Text("\(store.s.quality) · \(store.s.hdr ? "H.265 HDR" : store.s.codecName)").font(s.hf(16))
                                 .foregroundStyle(Theme.pink).noWrap()
                                 .padding(.horizontal, s.w(12)).frame(height: s.h(30))
                                 .background(Capsule().fill(Color.black.opacity(0.55)))
@@ -86,6 +89,13 @@ struct StreamView: View {
                                 .padding(.horizontal, s.w(12)).frame(height: s.h(30))
                                 .background(Capsule().fill(Color.black.opacity(0.55)))
                         }.buttonStyle(.plain)
+                    }
+                    if connected, store.s.statsOverlay, !statsText.isEmpty {
+                        Text(statsText).font(s.f(14, .semibold))
+                            .foregroundStyle(.white).noWrap()
+                            .padding(.horizontal, s.w(12)).frame(height: s.h(26))
+                            .background(Capsule().fill(Color.black.opacity(0.55)))
+                            .allowsHitTesting(false)
                     }
                     if connected, store.s.streamLogShown, let last = logs.last {
                         Text(last).font(s.f(13)).foregroundStyle(.white.opacity(0.55))
@@ -127,6 +137,10 @@ struct StreamView: View {
         }.ignoresSafeArea()
         .task { await connect() }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+            if store.s.statsOverlay {
+                statsText = (sharedChiakiBridge as? NativeChiakiBridge)?
+                    .decoder.statsText ?? ""
+            }
             if store.s.touchVisibility == .autoHide,
                pressed.isEmpty, pressedPills.isEmpty, activeSticks.isEmpty,
                Date().timeIntervalSince(lastTouchAt) > 5 { touchAutoVisible = false }
@@ -165,6 +179,7 @@ struct StreamView: View {
     }
 
     private func stop() {
+        manualStop = true
         sharedChiakiBridge.setTouchState(.idle)
         touch = .idle
         sharedChiakiBridge.stopStream()
@@ -190,6 +205,7 @@ struct StreamView: View {
                 switch event {
                 case .connected:
                     connected = true; status = "Connected"
+                    reconnectAttempts = 0
                     // Prove the vibration path immediately; game rumble
                     // events are logged below as they arrive.
                     if !testBuzzSent {
@@ -201,6 +217,20 @@ struct StreamView: View {
                     if connected || !r.isEmpty {
                         connected = false; failed = true
                         status = r.isEmpty ? "Disconnected" : r
+                        // Reconnect Auto-Resume: dropped stream
+                        // retries itself (max 5, backoff) unless
+                        // the user disconnected manually.
+                        if store.s.reconnectAutoResume, !manualStop,
+                           reconnectAttempts < 5 {
+                            reconnectAttempts += 1
+                            let delay = Double(min(30, 3 << reconnectAttempts))
+                            status = "Connection lost — reconnecting in \(Int(delay))s (\(reconnectAttempts)/5)…"
+                            Task {
+                                try? await Task.sleep(
+                                    nanoseconds: UInt64(delay * 1_000_000_000))
+                                if !manualStop, !connected { await connect() }
+                            }
+                        }
                     }
                 case .loginPinRequest: needsPIN = true; status = "Enter your PS5 login PIN"
                 case .log(let m):
