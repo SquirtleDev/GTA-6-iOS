@@ -69,7 +69,9 @@ final class VoiceChat {
         guard active, !capturing else { return }
         let input = engine.inputNode
         let inFormat = input.outputFormat(forBus: 0)
-        guard inFormat.sampleRate > 0,
+        // channelCount 0 (no input route yet) makes AVAudioConverter
+        // / installTap throw an uncatchable AVFAudio exception.
+        guard inFormat.sampleRate > 0, inFormat.channelCount > 0,
               let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16,
                                             sampleRate: 16000, channels: 1,
                                             interleaved: true),
