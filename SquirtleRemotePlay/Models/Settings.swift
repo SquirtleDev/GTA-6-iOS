@@ -33,9 +33,12 @@ struct AppSettings: Codable, Equatable {
     var hostOverride = true; var autoNextGuest = true; var maxGuestsQueue = 3 // fixed, not a setting
     var blockPSButton = true; var blockOptionsButton = true; var blockCaptureButton = true
     var backgroundHosting = true; var lowLatencyMode = true
-    // Touch layout (normalized 0...1 centers; D-pad and face buttons move as ONE group each)
+    // Touch layout: legacy group centers seed the defaults; every
+    // button is individually movable, saved normalized per control
+    // id (see TouchLayout). Optional so old saved settings decode.
     var dpadCenter = CGPoint(x: 0.125, y: 0.44); var faceCenter = CGPoint(x: 0.875, y: 0.44)
     var leftStickCenter = CGPoint(x: 0.18, y: 0.735); var rightStickCenter = CGPoint(x: 0.74, y: 0.735)
+    var buttonPositions: [String: CGPoint]? = nil
 }
 
 /// Simulator screenshot seed: `-SRPScreen <name>` launch argument opens a
@@ -80,5 +83,6 @@ enum PreviewSeed {
         let d = AppSettings()
         s.dpadCenter = d.dpadCenter; s.faceCenter = d.faceCenter
         s.leftStickCenter = d.leftStickCenter; s.rightStickCenter = d.rightStickCenter
+        s.buttonPositions = nil
     }
 }
