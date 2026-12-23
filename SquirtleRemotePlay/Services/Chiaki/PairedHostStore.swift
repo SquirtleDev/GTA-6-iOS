@@ -46,6 +46,33 @@ enum PairedHostStore {
         return try? JSONDecoder().decode(PairedHost.self, from: data)
     }
 
+    // PSN account ID (8 bytes, PS5 registration) — Keychain only.
+    static func savePSNAccountID(_ id: Data) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: "psn-account-id",
+        ]
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = id
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(add as CFDictionary, nil)
+    }
+    static func loadPSNAccountID() -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: "psn-account-id",
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data, data.count == 8 else { return nil }
+        return data
+    }
+
     static func delete(consoleID: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
