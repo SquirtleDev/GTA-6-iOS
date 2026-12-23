@@ -11,6 +11,8 @@ struct PopupView: View {
     let kind: Popup
     @State private var code: String
     @State private var psnID = ""
+    @State private var ps5IP = UserDefaults.standard.string(forKey: "ps5ManualIP") ?? ""
+    @FocusState private var ipFocused: Bool
     @State private var status = ""
     @State private var busy = false
     @State private var kbHeight: CGFloat = 0
@@ -86,6 +88,20 @@ struct PopupView: View {
                         }
                         .buttonStyle(.plain)
                         .padding(.top, s.h(16))
+                        HStack(spacing: s.w(12)) {
+                            Text("PS5 IP").font(s.hf(17)).foregroundStyle(.white).noWrap()
+                            TextField("optional — 192.168.1.50", text: $ps5IP)
+                                .font(s.f(17)).foregroundStyle(.white)
+                                .keyboardType(.decimalPad)
+                                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                                .focused($ipFocused)
+                                .padding(.horizontal, s.w(12)).frame(width: s.w(300), height: s.h(38))
+                                .background(Color.black.opacity(0.35))
+                                .overlay(Rectangle().stroke(Theme.pink.opacity(0.7), lineWidth: 1))
+                        }.padding(.top, s.h(14))
+                        Text("Only if search finds nothing. PS5: Settings › Network › View Connection Status.")
+                            .font(s.f(15, .regular)).foregroundStyle(Theme.lavender).noWrap()
+                            .padding(.top, s.h(6))
                     }
                     if !status.isEmpty {
                         HStack(spacing: s.w(12)) {
@@ -297,17 +313,28 @@ struct PopupView: View {
                 fail("CODE TOO SHORT", "Enter all 8 digits from PS5 Settings › System › Remote Play › Link Device.")
                 codeFocused = true; return
             }
-            codeFocused = false; psnFocused = false
+            codeFocused = false; psnFocused = false; ipFocused = false
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
                                             to: nil, from: nil, for: nil)
             MenuSounds.shared.play(.popupYes)
-            busy = true; status = "Searching for your PS5…"
+            busy = true
             let pin = code
+            let manualIP = ps5IP.trimmingCharacters(in: .whitespaces)
+            let ipValid = manualIP.split(separator: ".").count == 4 &&
+                manualIP.split(separator: ".").allSatisfy { UInt8($0) != nil }
+            if !manualIP.isEmpty && !ipValid {
+                fail("BAD IP", "PS5 IP must look like 192.168.1.50 — or clear it to search."); return
+            }
+            UserDefaults.standard.set(manualIP, forKey: "ps5ManualIP")
+            status = ipValid ? "Contacting PS5 at \(manualIP)…" : "Searching for your PS5 (8s)…"
             Task {
-                let consoles = await sharedChiakiBridge.discover()
+                let consoles = ipValid
+                    ? [PS5Console(id: manualIP, name: "PS5 (manual IP)", host: manualIP,
+                                  isPS5: true, state: 1, requestPort: 9302)]
+                    : await sharedChiakiBridge.discover()
                 guard let console = consoles.first(where: { $0.isPS5 }) ?? consoles.first else {
                     await MainActor.run {
-                        fail("NO PS5 FOUND", "No console answered on this WiFi. Same network as the PS5, Remote Play on, then try again.")
+                        fail("NO PS5 FOUND", "No answer in 8s. Check iPhone Settings › Privacy › Local Network is ON for this app, same WiFi as PS5, Remote Play on — or type the PS5 IP below and PAIR again.")
                     }
                     return
                 }
