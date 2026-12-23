@@ -14,7 +14,7 @@ struct ControlSchemeView: View {
 
     var body: some View {
         GeometryReader { g in
-            let s = S(g.size)
+            let s = S(g)
             ZStack {
                 Backdrop()
                 VStack(alignment: .leading, spacing: 0) {
@@ -27,7 +27,7 @@ struct ControlSchemeView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(.leading, s.w(21))
+                .padding(.leading, s.w(21) + s.safeLeading)
                 footer(s)
             }
         }
@@ -70,7 +70,8 @@ struct ControlSchemeView: View {
                     }
                 }
             }
-            .padding(.horizontal, s.w(21)).padding(.bottom, s.h(14))
+            .padding(.leading, s.w(21) + s.safeLeading)
+            .padding(.trailing, s.w(21) + s.safeLeading).padding(.bottom, s.h(14))
         }
     }
 
@@ -163,8 +164,8 @@ struct ControlSchemeView: View {
     private func diagram(_ s: S) -> some View {
         VStack(spacing: 0) {
             Text(preview.uppercased()).font(s.f(24, .bold)).foregroundStyle(.white).noWrap()
-                .padding(.top, s.h(40))
-            Rectangle().fill(Theme.pink).frame(width: max(1.5, s.w(2)), height: s.h(72))
+                .padding(.top, s.h(30))
+            Rectangle().fill(Theme.pink).frame(width: max(1.5, s.w(2)), height: s.h(54))
                 .padding(.top, s.h(8))
             HStack(alignment: .top, spacing: s.w(18)) {
                 labelColumn(leftLabels, alignRight: true, s: s)
@@ -175,13 +176,13 @@ struct ControlSchemeView: View {
             }.padding(.top, s.h(6))
             if store.s.controlType == .keyboardMouse {
                 Text("CLICK = R2 · RIGHT-CLICK = L2").font(s.f(16, .bold))
-                    .foregroundStyle(.white).noWrap().padding(.top, s.h(18))
+                    .foregroundStyle(.white).noWrap().padding(.top, s.h(8))
             }
         }
         .frame(maxWidth: .infinity)
     }
     private func labelColumn(_ items: [(String, String)], alignRight: Bool, s: S) -> some View {
-        VStack(alignment: alignRight ? .trailing : .leading, spacing: s.h(30)) {
+        VStack(alignment: alignRight ? .trailing : .leading, spacing: s.h(22)) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                 HStack(spacing: s.w(12)) {
                     if alignRight {
