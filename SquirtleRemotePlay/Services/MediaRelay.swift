@@ -42,8 +42,10 @@ final class MediaRelay: ObservableObject {
     var parameterSetProvider: ((Int) -> Data?)?
     private var lastIDRRequest = Date.distantPast
 
-    private var hostSession: MediaSession?
-    private var hostKey: String?      // code+guestID, dedupes restarts
+    /// One session per guest: active player + queued watchers
+    /// (queue watch view-only). Forwarding fans out to all.
+    private var hostSessions: [String: MediaSession] = [:]
+    private var hostCode: String?
     private var guestSession: MediaSession?
     private var guestKey: String?
 
@@ -56,14 +58,30 @@ final class MediaRelay: ObservableObject {
     // MARK: Host
 
     func startHost(code: String, guestID: String) {
-        let key = code + "|" + guestID
-        guard hostKey != key else { return }
-        stopHost()
-        hostKey = key
+        syncHostGuests(code: code, guestIDs: [guestID])
+    }
+
+    /// Match host media sessions to active + queued guests:
+    /// queued guests watch view-only (video+audio+voice, no
+    /// input — input is gated to the active guest in relay).
+    func syncHostGuests(code: String, guestIDs: [String]) {
+        if hostCode != code { stopHost(); hostCode = code }
+        for (id, session) in hostSessions where !guestIDs.contains(id) {
+            session.stop(); hostSessions[id] = nil
+        }
+        for guestID in guestIDs where hostSessions[guestID] == nil {
+            startHostSession(code: code, guestID: guestID)
+        }
+        sharedChiakiBridge.forwardingEnabled = !hostSessions.isEmpty
+        refreshVoice()
+    }
+
+    private func startHostSession(code: String, guestID: String) {
         hostVideoState = "Video connecting to guest…"
         let session = MediaSession(role: .host, code: code, peerID: guestID)
         session.parameterSetProvider = parameterSetProvider
         session.fecEnabled = RelayService.shared.settingsProvider?().fecOn ?? true
+        session.lowLatency = RelayService.shared.settingsProvider?().lowLatencyMode ?? true
         session.qosMarking = RelayService.shared.settingsProvider?().qosMarkingOn ?? true
         session.onState = { [weak self] text, _ in
             Task { @MainActor in
@@ -78,27 +96,50 @@ final class MediaRelay: ObservableObject {
         session.onIDRRequest = { [weak self] in
             Task { @MainActor in self?.requestIDRThrottled() }
         }
-        hostSession = session
-        // Only now do the bridge taps start firing per frame.
-        sharedChiakiBridge.forwardingEnabled = true
+        session.onVoice = { pcm in VoiceChat.shared.receive(pcm) }
+        hostSessions[guestID] = session
         session.start()
     }
 
     func stopHost() {
         sharedChiakiBridge.forwardingEnabled = false
-        hostSession?.stop()
-        hostSession = nil
-        hostKey = nil
+        for session in hostSessions.values { session.stop() }
+        hostSessions = [:]
+        hostCode = nil
         hostVideoState = "Video idle"
+        refreshVoice()
     }
 
     /// Raw Annex-B AU tap from the Chiaki bridge (chiaki thread).
     func hostVideoFrame(_ data: Data, codec: Int) {
-        hostSession?.sendVideo(au: data, codec: codec)
+        for session in hostSessions.values { session.sendVideo(au: data, codec: codec) }
     }
     /// PCM16 tap from the Chiaki bridge (chiaki thread).
     func hostAudioFrame(_ data: Data, channels: Int, sampleRate: Int) {
-        hostSession?.sendAudio(pcm: data, channels: channels, sampleRate: sampleRate)
+        for session in hostSessions.values {
+            session.sendAudio(pcm: data, channels: channels, sampleRate: sampleRate)
+        }
+    }
+
+    /// Voice chat on/off from settings + session presence.
+    /// Capture only while a peer session exists; muted = receive.
+    func refreshVoice() {
+        let s = RelayService.shared.settingsProvider?()
+        let inSession = !hostSessions.isEmpty || guestSession != nil
+        VoiceChat.shared.gain = Float((s?.micVolume ?? 7) / 10)
+        VoiceChat.shared.preferredInputName = s?.microphone
+        VoiceChat.shared.onSend = { [weak self] pcm in
+            guard let self else { return }
+            for session in self.hostSessions.values { session.sendVoice(pcm) }
+            self.guestSession?.sendVoice(pcm)
+        }
+        if (s?.voiceChat ?? false), inSession {
+            let muted = !(UserDefaults.standard.object(
+                forKey: "squirtleRemotePlay.micEnabled") as? Bool ?? true)
+            VoiceChat.shared.start(muted: muted)
+        } else {
+            VoiceChat.shared.stop()
+        }
     }
 
     private func requestIDRThrottled() {
@@ -132,8 +173,10 @@ final class MediaRelay: ObservableObject {
                 if live { self?.guestVideoLive = true }
             }
         }
+        session.onVoice = { pcm in VoiceChat.shared.receive(pcm) }
         guestSession = session
         session.start()
+        refreshVoice()
     }
 
     func stopGuest() {
@@ -143,6 +186,7 @@ final class MediaRelay: ObservableObject {
         guestVideoLive = false
         guestAudio.stop()
         guestDecoder.reset()
+        refreshVoice()
     }
 
     // MARK: Signaling (MQTT via RelayService)
@@ -153,8 +197,7 @@ final class MediaRelay: ObservableObject {
             guard let cand = msg.cand else { return }
             let list = MediaCandidate.decodeList(cand)
             if asHost {
-                guard msg.from == hostSession?.peerID else { return }
-                hostSession?.receivePeerCandidates(list)
+                hostSessions[msg.from]?.receivePeerCandidates(list)
             } else {
                 guestSession?.receivePeerCandidates(list)
             }
@@ -173,6 +216,9 @@ final class MediaSession {
     let peerID: String?
     var onState: ((String, Bool) -> Void)?
     var onIDRRequest: (() -> Void)?
+    var onVoice: ((Data) -> Void)?
+    /// Host Low Latency Mode: 1 frame in flight instead of 2.
+    var lowLatency = false
     var guestDecoder: VideoSampleDecoder?
     var guestAudio: StreamAudioPlayer?
     var parameterSetProvider: ((Int) -> Data?)?
@@ -528,7 +574,7 @@ final class MediaSession {
 
     func sendVideo(au: Data, codec: Int) {
         pendingLock.lock()
-        let congested = pendingVideo >= 2
+        let congested = pendingVideo >= (lowLatency ? 1 : 2)
         if !congested { pendingVideo += 1 }
         pendingLock.unlock()
         if congested {
@@ -581,6 +627,16 @@ final class MediaSession {
             }
             self.bytesWindow += au.count
             self.framesWindow += 1
+        }
+    }
+
+    private var voiceSeq: UInt32 = 0
+    func sendVoice(_ pcm: Data) {
+        queue.async { [weak self] in
+            guard let self, !self.stopped, self.lockedPath != nil else { return }
+            self.voiceSeq &+= 1
+            self.sendMedia(self.encrypt(MediaPacket.voicePacket(
+                seq: self.voiceSeq, pcmMono16: pcm)))
         }
     }
 
@@ -773,6 +829,8 @@ final class MediaSession {
                 guestAudio?.setHeader(channels: 1, sampleRate: audio.sampleRate)
             }
             guestAudio?.enqueuePCM16(audio.pcm)
+        case MediaPacket.voice:
+            if let v = MediaPacket.parseAudio(plain) { onVoice?(v.pcm) }
         case MediaPacket.ack where role == .host:
             break
         case MediaPacket.idrRequest where role == .host:
