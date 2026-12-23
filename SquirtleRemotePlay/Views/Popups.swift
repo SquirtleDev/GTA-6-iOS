@@ -14,6 +14,7 @@ struct PopupView: View {
     @State private var status = ""
     @State private var busy = false
     @State private var kbHeight: CGFloat = 0
+    @State private var showPSNWeb = false
     @FocusState private var codeFocused: Bool
     @FocusState private var psnFocused: Bool
 
@@ -86,7 +87,7 @@ struct PopupView: View {
                 }
                 .padding(.leading, s.w(295))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .offset(y: -min(kbHeight * 0.30, 120))
+                .offset(y: -min(kbHeight * 0.22, 70))
                 // Prompts overlay: code popups sit above the number pad
                 // (keyboard shrinks the layout, so anchor from the top).
                 VStack {
@@ -102,7 +103,7 @@ struct PopupView: View {
                 }
                 .padding(.trailing, s.w(24))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .offset(y: -min(kbHeight * 0.30, 120))
+                .offset(y: -min(kbHeight * 0.22, 70))
             }
         }
         .ignoresSafeArea()
@@ -118,6 +119,14 @@ struct PopupView: View {
         .onReceive(NotificationCenter.default.publisher(
             for: UIResponder.keyboardWillHideNotification)) { _ in kbHeight = 0 }
         .onAppear { if kind == .pairing || kind == .joinCode { codeFocused = true } }
+        .fullScreenCover(isPresented: $showPSNWeb) {
+            PSNLoginSheet(onCode: { code in Task { await psnCodeReceived(code) } },
+                          onCancel: {
+                              showPSNWeb = false
+                              status = "PSN SIGN-IN CANCELLED — tap SIGN IN TO PSN to try again."
+                              MenuSounds.shared.play(.backCancel)
+                          })
+        }
     }
 
     private var topSpace: CGFloat {
@@ -241,9 +250,20 @@ struct PopupView: View {
 
     private func psnLogin() async {
         guard !busy else { return }
-        busy = true; status = "Opening Sony sign-in…"
+        // Dismiss keyboard first — it was killing the sign-in presentation.
+        codeFocused = false; psnFocused = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                        to: nil, from: nil, for: nil)
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        status = "Opening Sony sign-in…"
+        showPSNWeb = true
+    }
+
+    private func psnCodeReceived(_ code: String) async {
+        showPSNWeb = false
+        busy = true; status = "Signed in — getting your Account ID…"
         do {
-            let id = try await PSNLogin.shared.fetchAccountID()
+            let id = try await PSNLogin.shared.fetchAccountID(code: code)
             PairedHostStore.savePSNAccountID(id)
             psnID = id.base64EncodedString()
             status = "PSN signed in ✓ Account ID saved. Enter PS5 code + PAIR."
