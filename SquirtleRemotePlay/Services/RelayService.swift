@@ -34,6 +34,11 @@ final class RelayService: ObservableObject {
     var settingsProvider: (() -> AppSettings)?
     /// Set by the app: inject approved guest input into the session.
     var onGuestInput: ((ControllerState) -> Void)?
+    /// Set by the app: host diagnostics -> stream log (guest input
+    /// accepted/dropped, so a dead guest path is visible, not silent).
+    var onHostLog: ((String) -> Void)?
+    /// Guest side: input packets actually published (status pill).
+    @Published var guestInputsSent = 0
 
     private let sessionID = UUID().uuidString
     private var hostCode: String?
@@ -47,6 +52,10 @@ final class RelayService: ObservableObject {
     private var guestHeartbeatTask: Task<Void, Never>?
     private var hostInputWatchdog: Task<Void, Never>?
     private var lastGuestInputAt = Date.distantPast
+    private var guestInputCount = 0
+    private var lastGuestInputLog = Date.distantPast
+    private var lastGuestDropLog = Date.distantPast
+    private var lastLoggedGuestButtons: UInt32 = 0
 
     private init() {}
 
@@ -124,9 +133,18 @@ final class RelayService: ObservableObject {
             }
             publishHostHello(to: msg.from)
         case "input":
-            guard queue.active?.id == msg.from,
-                  let s = settingsProvider?(), s.guestInput, !s.pauseInput,
-                  s.guestPermission == .control else { return }
+            guard queue.active?.id == msg.from else {
+                logGuestDrop("guest input dropped: sender is not the active guest")
+                return
+            }
+            guard let s = settingsProvider?() else {
+                logGuestDrop("guest input dropped: no settings")
+                return
+            }
+            guard s.guestInput, !s.pauseInput, s.guestPermission == .control else {
+                logGuestDrop("guest input dropped: Guest Input \(s.guestInput ? "on" : "OFF"), Pause \(s.pauseInput ? "ON" : "off"), Permission \(s.guestPermission.rawValue) — check Host tab")
+                return
+            }
             let state = ControllerState(
                 buttons: msg.buttons ?? 0,
                 leftX: msg.lx ?? 0, leftY: msg.ly ?? 0,
@@ -137,6 +155,15 @@ final class RelayService: ObservableObject {
                            blockShare: s.blockCaptureButton)
             onGuestInput?(state)
             lastGuestInputAt = Date()
+            guestInputCount += 1
+            // Stream-log proof guest input is arriving + injected:
+            // every button change, plus a 2 s heartbeat count.
+            if state.buttons != lastLoggedGuestButtons
+                || Date().timeIntervalSince(lastGuestInputLog) > 2 {
+                lastLoggedGuestButtons = state.buttons
+                lastGuestInputLog = Date()
+                onHostLog?("guest input #\(guestInputCount) buttons=0x\(String(state.buttons, radix: 16)) lx=\(state.leftX) ly=\(state.leftY) l2=\(state.l2) r2=\(state.r2)")
+            }
             startHostInputWatchdog()
         case "leave":
             let promoted = queue.remove(id: msg.from)
@@ -146,6 +173,12 @@ final class RelayService: ObservableObject {
             hostClient?.send(RelayMessage(type: "pong", from: sessionID, to: msg.from, ts: msg.ts))
         default: break
         }
+    }
+
+    private func logGuestDrop(_ why: String) {
+        guard Date().timeIntervalSince(lastGuestDropLog) > 3 else { return }
+        lastGuestDropLog = Date()
+        onHostLog?(why)
     }
 
     /// Guest input is QoS 0: if it stops (guest app killed, network
@@ -168,6 +201,7 @@ final class RelayService: ObservableObject {
 
     func approve(_ guest: RelayGuest) {
         guard let pos = queue.approve(id: guest.id) else { return }
+        onHostLog?("guest \(guest.name) approved (position \(pos))")
         sendApprove(to: guest.id, position: pos)
         broadcastPositions()
     }
@@ -316,12 +350,13 @@ final class RelayService: ObservableObject {
             while !Task.isCancelled {
                 guard let self, self.guestClient != nil else { return }
                 if self.guestState == .active {
-                    self.publishGuestInput(self.lastInputState, force: true)
+                    self.publishGuestInput(self.lastInputState, force: true,
+                                           count: self.lastInputState != .idle)
                 }
                 if tick % 50 == 0 {
                     self.guestClient?.send(RelayMessage(
                         type: "ping", from: self.sessionID,
-                        ts: Date().timeIntervalSince1970))
+                        ts: Date().timeIntervalSince1970), droppable: true)
                 }
                 if tick > 0, tick % 100 == 0 {
                     self.guestClient?.send(RelayMessage(
@@ -344,16 +379,19 @@ final class RelayService: ObservableObject {
             || (state.r2 > 0) != (lastInputState.r2 > 0)
         lastInputState = state
         guard buttonsChanged || now.timeIntervalSince(lastInputSent) >= 1.0 / 30.0 else { return }
-        publishGuestInput(state, force: false)
+        publishGuestInput(state, force: false, count: true)
     }
 
-    private func publishGuestInput(_ state: ControllerState, force: Bool) {
+    private func publishGuestInput(_ state: ControllerState, force: Bool, count: Bool) {
         guard guestState == .active, let guestClient else { return }
         lastInputSent = Date()
+        if count { guestInputsSent += 1 }
+        // Droppable: never queue stale input behind a reconnect —
+        // the 10 Hz heartbeat resends the current held state.
         guestClient.send(RelayMessage(
             type: "input", from: sessionID, buttons: state.buttons,
             lx: state.leftX, ly: state.leftY, rx: state.rightX, ry: state.rightY,
-            l2: state.l2, r2: state.r2))
+            l2: state.l2, r2: state.r2), droppable: true)
     }
 
     var guestStatusText: String {
@@ -442,7 +480,17 @@ private final class MQTTClient: NSObject, URLSessionWebSocketDelegate {
         let digest = SHA256.hash(data: Data("squirtle-relay-topic:\(code)".utf8))
         topic = "srp1/" + digest.map { String(format: "%02x", $0) }.joined().prefix(32)
         key = SymmetricKey(data: SHA256.hash(data: Data("squirtle-relay-key:\(code)".utf8)))
-        clientID = "srp-" + sessionID.prefix(20)
+        // MUST be unique per client instance: host and guest clients
+        // on the SAME phone share the session UUID, and truncating it
+        // made both use one MQTT clientID — brokers kick the older
+        // connection on duplicate clientID, so the guest phone's own
+        // host client and guest client kept disconnecting each other
+        // and guest input mostly never left the phone (request/
+        // approve slipped through between kicks). Role + random
+        // suffix keeps every connection distinct on every broker.
+        clientID = "srp-" + sessionID.prefix(8) + "-"
+            + String(sessionID.suffix(2)) + "-"
+            + UUID().uuidString.prefix(8)
         super.init()
     }
 
@@ -583,7 +631,7 @@ private final class MQTTClient: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
-    func send(_ message: RelayMessage) {
+    func send(_ message: RelayMessage, droppable: Bool = false) {
         queue.async { [weak self] in
             guard let self else { return }
             var msg = message
@@ -592,7 +640,10 @@ private final class MQTTClient: NSObject, URLSessionWebSocketDelegate {
                   let sealed = try? ChaChaPoly.seal(json, using: self.key) else { return }
             if self.connections.contains(where: { $0.connected }) {
                 self.publish(sealed.combined)
-            } else if self.pending.count < 50 {
+            } else if !droppable, self.pending.count < 50 {
+                // Signaling only. Input/ping are droppable: queueing
+                // them flushes stale button states after a reconnect
+                // and fills the queue so real signaling is dropped.
                 self.pending.append(sealed.combined)
             }
         }
