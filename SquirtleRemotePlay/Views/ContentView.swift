@@ -118,6 +118,9 @@ struct ContentView: View {
                 MediaRelay.shared.hostAudioFrame(data, channels: channels,
                                                  sampleRate: rate)
             }
+            sharedChiakiBridge.onRumbleTap = { left, right in
+                MediaRelay.shared.hostRumble(left: left, right: right)
+            }
             MediaRelay.shared.onIDRRequest = {
                 sharedChiakiBridge.requestIDR()
             }
