@@ -46,6 +46,19 @@ final class RelayService: ObservableObject {
     var relaySessionID: String { sessionID }
     /// Host's session id, learned from approve/host-hello (guest).
     private(set) var hostSessionID: String?
+    /// Host-granted permission learned from approve (guest UI
+    /// hides controls in View-only).
+    @Published var guestPermissionGranted: GuestPermission = .control
+    var displayName: String {
+        settingsProvider?().displayNameValue ?? UIDevice.current.name
+    }
+    private var sessionTimerTask: Task<Void, Never>?
+    private var activeSince: Date?
+    private var timedGuestID: String?
+    private var reconnectTask: Task<Void, Never>?
+    private var reconnectAttempts = 0
+    /// User explicitly left/denied: never auto-reconnect.
+    private var guestIntentionalExit = false
 
     func sendMediaSignal(_ msg: RelayMessage, asHost: Bool) {
         (asHost ? hostClient : guestClient)?.send(msg)
@@ -56,10 +69,36 @@ final class RelayService: ObservableObject {
     /// MediaRelay.startHost no-ops for the same guest, so calling
     /// this after every queue change never disrupts a live path.
     private func syncHostMedia() {
-        if let active = queue.active, let hostCode {
-            MediaRelay.shared.startHost(code: hostCode, guestID: active.id)
+        // Active player + queued watchers (view-only) all get
+        // media; input stays gated to the active guest.
+        let ids = ([queue.active].compactMap { $0 } + queue.waiting).map(\.id)
+        if let hostCode, !ids.isEmpty {
+            MediaRelay.shared.syncHostGuests(code: hostCode, guestIDs: ids)
         } else {
             MediaRelay.shared.stopHost()
+        }
+        armSessionTimer()
+    }
+
+    /// Session Timer / Auto-Kick: active guest is kicked after
+    /// the configured minutes (waiting guests unaffected).
+    private func armSessionTimer() {
+        sessionTimerTask?.cancel(); sessionTimerTask = nil
+        guard let active = queue.active else {
+            activeSince = nil; timedGuestID = nil; return
+        }
+        if timedGuestID != active.id {
+            timedGuestID = active.id; activeSince = Date()
+        }
+        let minutes = settingsProvider?().sessionTimerMinutes ?? 60
+        let deadline = (activeSince ?? Date()).addingTimeInterval(Double(minutes) * 60)
+        let wait = max(1, deadline.timeIntervalSinceNow)
+        let id = active.id
+        sessionTimerTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.queue.active?.id == id else { return }
+            self.onHostLog?("session timer: \(minutes) min up — auto-kicking \(self.queue.active?.name ?? "guest")")
+            self.kick(id: id, force: true)
         }
     }
 
@@ -137,7 +176,7 @@ final class RelayService: ObservableObject {
 
     private func publishHostHello(to: String? = nil) {
         hostClient?.send(RelayMessage(type: "host-hello", from: sessionID, to: to,
-                                      name: UIDevice.current.name))
+                                      name: self.displayName))
     }
 
     private func handleHostMessage(_ msg: RelayMessage) {
@@ -191,7 +230,9 @@ final class RelayService: ObservableObject {
             }
             startHostInputWatchdog()
         case "leave":
-            let promoted = queue.remove(id: msg.from)
+            let promoted = queue.remove(
+                id: msg.from,
+                autoPromote: settingsProvider?().autoNextGuest ?? true)
             if promoted != nil || queue.active == nil { onGuestInput?(.idle) }
             broadcastPositions()
             syncHostMedia()
@@ -235,23 +276,43 @@ final class RelayService: ObservableObject {
         syncHostMedia()
     }
 
+    /// Auto Next Guest off: host manually promotes next waiting.
+    func promoteNextGuest() {
+        guard let next = queue.promoteNext() else { return }
+        activeSince = nil
+        onHostLog?("guest \(next.name) promoted by host")
+        sendApprove(to: next.id, position: 0)
+        broadcastPositions()
+        syncHostMedia()
+    }
+
     func deny(_ guest: RelayGuest) {
         queue.deny(id: guest.id)
         hostClient?.send(RelayMessage(type: "deny", from: sessionID, to: guest.id))
     }
 
-    /// Host kicks the active/queued guest (host override).
-    func kick(id: String) {
+    /// Host kicks the active/queued guest. Host Override off =
+    /// kick disabled (session timer still force-kicks).
+    func kick(id: String, force: Bool = false) {
+        if !force, !(settingsProvider?().hostOverride ?? true) {
+            onHostLog?("kick blocked: Host Override is off")
+            return
+        }
+        activeSince = nil
         hostClient?.send(RelayMessage(type: "deny", from: sessionID, to: id, name: "Removed by host"))
-        _ = queue.remove(id: id)
+        _ = queue.remove(id: id,
+                         autoPromote: settingsProvider?().autoNextGuest ?? true)
         onGuestInput?(.idle)
         broadcastPositions()
         syncHostMedia()
     }
 
     private func sendApprove(to id: String, position: Int) {
+        let s = settingsProvider?()
         hostClient?.send(RelayMessage(type: "approve", from: sessionID, to: id,
-                                      name: UIDevice.current.name, position: position))
+                                      name: self.displayName, position: position,
+                                      perm: s?.guestPermission.rawValue,
+                                      lowLat: s?.lowLatencyMode))
     }
 
     private func broadcastPositions() {
@@ -274,7 +335,10 @@ final class RelayService: ObservableObject {
             return
         }
         if case .queued = guestState, guestCode == code { return }
+        let attempts = reconnectAttempts
         leaveGuest()
+        reconnectAttempts = attempts
+        guestIntentionalExit = false
         guestCode = code
         guestState = .connecting
         let client = MQTTClient(code: code, sessionID: sessionID + "-g",
@@ -287,7 +351,7 @@ final class RelayService: ObservableObject {
                 self.guestState = .requesting
                 self.guestRequestSentAt = Date()
                 client.send(RelayMessage(type: "guest-request", from: self.sessionID,
-                                         name: UIDevice.current.name))
+                                         name: self.displayName))
                 self.startGuestTimeout(code: code)
             }
         }
@@ -298,7 +362,7 @@ final class RelayService: ObservableObject {
                 guard let self, self.guestCode == code,
                       self.guestState == .requesting else { return }
                 client.send(RelayMessage(type: "guest-request", from: self.sessionID,
-                                         name: UIDevice.current.name))
+                                         name: self.displayName))
             }
         }
         client.onMessage = { [weak self] msg in
@@ -314,6 +378,8 @@ final class RelayService: ObservableObject {
     }
 
     func leaveGuest() {
+        guestIntentionalExit = true
+        reconnectTask?.cancel(); reconnectTask = nil
         guestTimeoutTask?.cancel()
         guestHeartbeatTask?.cancel()
         guestHeartbeatTask = nil
@@ -341,12 +407,13 @@ final class RelayService: ObservableObject {
                 if self.guestState == .requesting {
                     self.guestClient?.send(RelayMessage(
                         type: "guest-request", from: self.sessionID,
-                        name: UIDevice.current.name))
+                        name: self.displayName))
                 } else { return }
             }
             try? await Task.sleep(nanoseconds: 6_000_000_000)
             guard let self, self.guestCode == code, self.guestState == .requesting else { return }
             self.guestState = .noHost
+            self.scheduleReconnect()
         }
     }
 
@@ -358,24 +425,32 @@ final class RelayService: ObservableObject {
             guestTimeoutTask?.cancel()
             hostSessionID = msg.from
             guestState = (msg.position ?? 0) == 0 ? .active : .queued(msg.position ?? 1)
+            if let perm = msg.perm {
+                guestPermissionGranted = perm == "View" ? .view : .control
+            }
+            reconnectAttempts = 0
             startGuestHeartbeat()
-            if guestState == .active, let guestCode {
+            // Queue watch: queued guests receive video/audio
+            // view-only; controls/input only when active.
+            if let guestCode {
                 MediaRelay.shared.startGuest(code: guestCode)
-            } else {
-                MediaRelay.shared.stopGuest()
             }
         case "host-hello":
             hostSessionID = msg.from
         case "media-candidates":
             onMediaSignal?(msg, false)
         case "deny":
+            // Explicit host decision: never auto-reconnect.
+            guestIntentionalExit = true
             guestTimeoutTask?.cancel()
             guestHeartbeatTask?.cancel(); guestHeartbeatTask = nil
             guestState = .denied
             MediaRelay.shared.stopGuest()
         case "bye":
-            if guestState == .active || guestState == .requesting { guestState = .noHost }
+            if guestState == .active || guestState == .requesting
+                || isQueued { guestState = .noHost }
             MediaRelay.shared.stopGuest()
+            scheduleReconnect()
         case "pong":
             guestLatencyMs = Int((Date().timeIntervalSince1970 - msg.ts) * 1000)
         default: break
@@ -406,7 +481,7 @@ final class RelayService: ObservableObject {
                 if tick > 0, tick % 100 == 0 {
                     self.guestClient?.send(RelayMessage(
                         type: "guest-request", from: self.sessionID,
-                        name: UIDevice.current.name))
+                        name: self.displayName))
                 }
                 tick += 1
                 try? await Task.sleep(nanoseconds: 100_000_000)
@@ -437,6 +512,28 @@ final class RelayService: ObservableObject {
             type: "input", from: sessionID, buttons: state.buttons,
             lx: state.leftX, ly: state.leftY, rx: state.rightX, ry: state.rightY,
             l2: state.l2, r2: state.r2), droppable: true)
+    }
+
+    var isQueued: Bool { if case .queued = guestState { return true }; return false }
+
+    /// Reconnect Auto-Resume: dropped guest session (host bye /
+    /// no answer) rejoins the same code with backoff, max 5.
+    /// Explicit leave/deny never reconnects.
+    private func scheduleReconnect() {
+        guard settingsProvider?().reconnectAutoResume ?? true,
+              !guestIntentionalExit, let code = guestCode,
+              reconnectAttempts < 5 else { return }
+        reconnectAttempts += 1
+        let delay = Double(min(30, 3 << reconnectAttempts))
+        guestState = .error("Connection lost — reconnecting in \(Int(delay))s (\(reconnectAttempts)/5)…")
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self, !Task.isCancelled, !self.guestIntentionalExit,
+                  self.guestCode == code else { return }
+            self.guestState = .idle  // allow join() past its guard
+            self.join(code: code)
+        }
     }
 
     var guestStatusText: String {
