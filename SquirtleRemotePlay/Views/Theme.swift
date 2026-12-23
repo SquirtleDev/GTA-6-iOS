@@ -25,8 +25,13 @@ struct S {
     }
     func w(_ d: CGFloat) -> CGFloat { d * x }
     func h(_ d: CGFloat) -> CGFloat { d * y }
-    func f(_ d: CGFloat, _ weight: Font.Weight = .semibold) -> Font {
+    /// Body/row/description text: preview is normal-width SF, regular.
+    func f(_ d: CGFloat, _ weight: Font.Weight = .regular) -> Font {
         Theme.font(d * y, weight)
+    }
+    /// Headings/tabs/footer prompts only: condensed semibold (never bold).
+    func hf(_ d: CGFloat, _ weight: Font.Weight = .semibold) -> Font {
+        Theme.headFont(d * y, weight)
     }
 }
 
@@ -37,7 +42,10 @@ enum Theme {
     static let tabFill = Color.white.opacity(0.28)      // translucent light-mauve, never clear
     static let divider = Color.white.opacity(0.35)
     static let darkText = Color(red: 0.16, green: 0.10, blue: 0.24)
-    static func font(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font {
+    static func font(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight)
+    }
+    static func headFont(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font {
         .system(size: size, weight: weight).width(.condensed)
     }
 }
@@ -84,7 +92,7 @@ struct ShoulderChip: View {
     let label: String
     var s: S
     var body: some View {
-        Text(label).font(s.f(13, .bold)).foregroundStyle(.black).noWrap()
+        Text(label).font(s.hf(13)).foregroundStyle(.black).noWrap()
             .frame(width: s.h(24), height: s.h(18))
             .background(UnevenRoundedRectangle(topLeadingRadius: s.h(2), bottomLeadingRadius: s.h(7),
                                                bottomTrailingRadius: s.h(7), topTrailingRadius: s.h(2))
@@ -119,7 +127,7 @@ struct FooterPrompt: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: s.w(7)) {
-                Text(label).font(s.f(16)).foregroundStyle(.white).noWrap()
+                Text(label).font(s.hf(16)).foregroundStyle(.white).noWrap()
                 PromptDisc(symbol: symbol, s: s)
             }
         }.buttonStyle(.plain)
