@@ -43,15 +43,22 @@ struct PopupView: View {
                             .padding(.top, s.h(18))
                     }
                     Spacer()
-                    HStack(spacing: s.w(36)) {
-                        Spacer()
-                        prompts(s)
-                    }
-                    .padding(.trailing, s.w(24))
-                    // Code popups: prompts sit above the number pad (preview).
-                    .padding(.bottom, s.h(kind == .pairing || kind == .joinCode ? 298 : 20))
                 }
                 .padding(.leading, s.w(295))
+                // Prompts overlay: code popups sit above the number pad
+                // (keyboard shrinks the layout, so anchor from the top).
+                VStack {
+                    if kind == .pairing || kind == .joinCode {
+                        HStack(spacing: s.w(36)) { Spacer(); prompts(s) }
+                            .padding(.top, s.h(346))
+                    }
+                    Spacer()
+                    if kind != .pairing && kind != .joinCode {
+                        HStack(spacing: s.w(36)) { Spacer(); prompts(s) }
+                            .padding(.bottom, s.h(20))
+                    }
+                }
+                .padding(.trailing, s.w(24))
             }
         }
         .ignoresSafeArea()
