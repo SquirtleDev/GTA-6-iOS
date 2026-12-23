@@ -33,6 +33,10 @@ final class MediaRelay: ObservableObject {
     /// Guest decode sinks (GuestControlView attaches the layer).
     let guestDecoder = VideoSampleDecoder()
     let guestAudio = StreamAudioPlayer()
+    /// Guest-side game vibration: same engine as the host stream
+    /// (connected controller motors when present, phone fallback),
+    /// strength from the guest's own Vibration setting.
+    let guestRumble = ControllerInput()
     var guestVolume: Float = 0.8 { didSet { guestAudio.volume = guestVolume } }
 
     /// Set by the app: guest asked for a keyframe -> bridge.requestIDR().
@@ -114,6 +118,13 @@ final class MediaRelay: ObservableObject {
     func hostVideoFrame(_ data: Data, codec: Int) {
         for session in hostSessions.values { session.sendVideo(au: data, codec: codec) }
     }
+    /// Game rumble tap from the Chiaki bridge (chiaki thread):
+    /// forwarded to active + queued guests over the media path.
+    func hostRumble(left: UInt8, right: UInt8) {
+        for session in hostSessions.values {
+            session.sendRumble(left: left, right: right)
+        }
+    }
     /// PCM16 tap from the Chiaki bridge (chiaki thread).
     func hostAudioFrame(_ data: Data, channels: Int, sampleRate: Int) {
         for session in hostSessions.values {
@@ -174,6 +185,13 @@ final class MediaRelay: ObservableObject {
             }
         }
         session.onVoice = { pcm in VoiceChat.shared.receive(pcm) }
+        session.onRumble = { [weak self] left, right in
+            guard let self else { return }
+            self.guestRumble.vibrationStrength =
+                min(max((RelayService.shared.settingsProvider?()
+                    .vibrationStrength ?? 10) / 10, 0), 1)
+            self.guestRumble.playRumble(left: left, right: right)
+        }
         guestSession = session
         session.start()
         refreshVoice()
@@ -184,6 +202,7 @@ final class MediaRelay: ObservableObject {
         guestSession = nil
         guestKey = nil
         guestVideoLive = false
+        guestRumble.stopRumble()
         guestAudio.stop()
         guestDecoder.reset()
         refreshVoice()
@@ -217,6 +236,7 @@ final class MediaSession {
     var onState: ((String, Bool) -> Void)?
     var onIDRRequest: (() -> Void)?
     var onVoice: ((Data) -> Void)?
+    var onRumble: ((UInt8, UInt8) -> Void)?  // guest: forwarded game vibration
     /// Host Low Latency Mode: 1 frame in flight instead of 2.
     var lowLatency = false
     var guestDecoder: VideoSampleDecoder?
@@ -297,6 +317,7 @@ final class MediaSession {
     private var fps = 0
     private var droppedNoPath = 0
     private var lastIDRFromGuest = Date.distantPast
+    private var lastRumbleSeq: UInt32 = 0
     // Congestion control: sendVideo/sendAudio are called on the
     // chiaki thread and hop to `queue`. Without a bound, a slow
     // guest path queued stale frames unboundedly — encrypting and
@@ -640,6 +661,19 @@ final class MediaSession {
         }
     }
 
+    private var rumbleSeq: UInt32 = 0
+    /// Host -> guest rumble. Latest-wins, no queue bound needed:
+    /// native coalesces to meaningful changes only.
+    func sendRumble(left: UInt8, right: UInt8) {
+        queue.async { [weak self] in
+            guard let self, !self.stopped, self.role == .host,
+                  self.lockedPath != nil else { return }
+            self.rumbleSeq &+= 1
+            self.sendMedia(self.encrypt(MediaPacket.rumblePacket(
+                seq: self.rumbleSeq, left: left, right: right)))
+        }
+    }
+
     func sendAudio(pcm: Data, channels: Int, sampleRate: Int) {
         pendingLock.lock()
         if pendingAudio >= 4 { pendingLock.unlock(); return }  // stale audio = drop
@@ -831,6 +865,14 @@ final class MediaSession {
             guestAudio?.enqueuePCM16(audio.pcm)
         case MediaPacket.voice:
             if let v = MediaPacket.parseAudio(plain) { onVoice?(v.pcm) }
+        case MediaPacket.rumble where role == .guest:
+            guard let r = MediaPacket.parseRumble(plain) else { return }
+            // Latest wins: a reordered stale level must not
+            // override a newer one (wrap-safe compare).
+            if lastRumbleSeq != 0,
+               Int32(bitPattern: r.seq &- lastRumbleSeq) <= 0 { return }
+            lastRumbleSeq = r.seq
+            onRumble?(r.left, r.right)
         case MediaPacket.ack where role == .host:
             break
         case MediaPacket.idrRequest where role == .host:
