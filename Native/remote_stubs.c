@@ -1,0 +1,268 @@
+/* SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+ *
+ * Squirtle Dashboard LAN-only stubs for chiaki-ng's internet Remote Play
+ * path (see PATCHES.md). Upstream lib/src/remote/holepunch.c,
+ * lib/src/remote/rudp.c, lib/src/remote/rudpsendbuffer.c and
+ * lib/src/aia*.c hard-depend on libcurl / json-c / miniupnpc / libevent
+ * and are NOT vendored. The kept LAN sources (session.c, ctrl.c, http.c,
+ * regist.c, common.c) only call into them when
+ * ChiakiConnectInfo.holepunch_session / session->rudp are non-NULL, which
+ * jni_chiaki.c never sets (always NULL = plain LAN connection). These
+ * stubs exist purely so the linker is satisfied; every one fails closed
+ * (error / NULL / no-op) if it is ever reached, so a future accidental
+ * holepunch use cannot silently half-work. No network I/O happens here.
+ */
+#include <arpa/inet.h> /* INET6_ADDRSTRLEN for holepunch.h */
+#include <chiaki/common.h>
+#include <chiaki/sock.h>
+#include <chiaki/remote/holepunch.h>
+#include <chiaki/remote/rudp.h>
+#include <string.h>
+
+/* --- aia (curl cert-chain recovery; only chiaki_aia_init is referenced) --- */
+ChiakiErrorCode chiaki_aia_init(void)
+{
+	return CHIAKI_ERR_SUCCESS; /* nothing to init on the LAN path */
+}
+
+/* --- holepunch (PSN internet session / NAT traversal) --- */
+ChiakiErrorCode chiaki_holepunch_list_devices(const char *psn_oauth2_token,
+	ChiakiHolepunchConsoleType console_type, ChiakiHolepunchDeviceInfo **devices,
+	size_t *device_count, ChiakiLog *log)
+{
+	(void)psn_oauth2_token; (void)console_type; (void)log;
+	if(devices) *devices = NULL;
+	if(device_count) *device_count = 0;
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+void chiaki_holepunch_free_device_list(ChiakiHolepunchDeviceInfo **devices)
+{
+	if(devices) *devices = NULL;
+}
+
+ChiakiHolepunchRegistInfo chiaki_get_regist_info(ChiakiHolepunchSession session)
+{
+	ChiakiHolepunchRegistInfo info;
+	(void)session;
+	memset(&info, 0, sizeof(info));
+	return info;
+}
+
+void chiaki_get_ps_selected_addr(ChiakiHolepunchSession session, char *ps_ip)
+{
+	(void)session;
+	if(ps_ip) ps_ip[0] = '\0';
+}
+
+uint16_t chiaki_get_ps_ctrl_port(ChiakiHolepunchSession session)
+{
+	(void)session;
+	return 0;
+}
+
+chiaki_socket_t *chiaki_get_holepunch_sock(ChiakiHolepunchSession session,
+	ChiakiHolepunchPortType type)
+{
+	(void)session; (void)type;
+	return NULL;
+}
+
+bool chiaki_holepunch_session_get_stun_allocation(ChiakiHolepunchSession session,
+	int32_t *allocation_increment, bool *random_allocation)
+{
+	(void)session; (void)allocation_increment; (void)random_allocation;
+	return false;
+}
+
+ChiakiErrorCode chiaki_holepunch_generate_client_device_uid(char *out, size_t *out_size)
+{
+	(void)out; (void)out_size;
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+ChiakiHolepunchSession chiaki_holepunch_session_init(const char *psn_oauth2_token,
+	ChiakiLog *log)
+{
+	(void)psn_oauth2_token; (void)log;
+	return NULL;
+}
+
+void chiaki_holepunch_session_force_port_guessing(ChiakiHolepunchSession session,
+	bool enabled)
+{
+	(void)session; (void)enabled;
+}
+
+void chiaki_holepunch_session_set_ws_fqdn_override(ChiakiHolepunchSession session,
+	const char *fqdn)
+{
+	(void)session; (void)fqdn;
+}
+
+void chiaki_holepunch_session_set_port_guessing_ports(ChiakiHolepunchSession session,
+	int count)
+{
+	(void)session; (void)count;
+}
+
+void chiaki_holepunch_session_set_port_guessing_socks(ChiakiHolepunchSession session,
+	int count)
+{
+	(void)session; (void)count;
+}
+
+ChiakiErrorCode chiaki_holepunch_session_create(ChiakiHolepunchSession session)
+{
+	(void)session;
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+ChiakiErrorCode chiaki_holepunch_session_start(ChiakiHolepunchSession session,
+	const uint8_t *console_uid, ChiakiHolepunchConsoleType console_type)
+{
+	(void)session; (void)console_uid; (void)console_type;
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+ChiakiErrorCode chiaki_holepunch_upnp_discover(ChiakiHolepunchSession session)
+{
+	(void)session;
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+ChiakiErrorCode holepunch_session_create_offer(ChiakiHolepunchSession session)
+{
+	(void)session;
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+ChiakiErrorCode chiaki_holepunch_session_punch_hole(ChiakiHolepunchSession session,
+	ChiakiHolepunchPortType port_type)
+{
+	(void)session; (void)port_type;
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+void chiaki_holepunch_main_thread_cancel(ChiakiHolepunchSession session, bool stop_thread)
+{
+	(void)session; (void)stop_thread;
+}
+
+void chiaki_holepunch_session_fini(ChiakiHolepunchSession session)
+{
+	(void)session; /* session.c only calls this when holepunch_session != NULL */
+}
+
+/* --- rudp (SCE RUDP wrapper used only over a holepunched socket) --- */
+ChiakiRudp chiaki_rudp_init(chiaki_socket_t *sock, ChiakiLog *log)
+{
+	(void)sock; (void)log;
+	return NULL;
+}
+
+void chiaki_rudp_reset_counter_header(ChiakiRudp rudp) { (void)rudp; }
+
+ChiakiErrorCode chiaki_rudp_send_init_message(ChiakiRudp rudp)
+{
+	(void)rudp;
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+ChiakiErrorCode chiaki_rudp_send_cookie_message(ChiakiRudp rudp,
+	uint8_t *response_buf, size_t response_size)
+{
+	(void)rudp; (void)response_buf; (void)response_size;
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+ChiakiErrorCode chiaki_rudp_send_session_message(ChiakiRudp rudp,
+	uint16_t remote_counter, uint8_t *session_msg, size_t session_msg_size)
+{
+	(void)rudp; (void)remote_counter; (void)session_msg; (void)session_msg_size;
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+ChiakiErrorCode chiaki_rudp_send_ack_message(ChiakiRudp rudp, uint16_t remote_counter)
+{
+	(void)rudp; (void)remote_counter;
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+ChiakiErrorCode chiaki_rudp_send_ctrl_message(ChiakiRudp rudp,
+	uint8_t *ctrl_message, size_t ctrl_message_size)
+{
+	(void)rudp; (void)ctrl_message; (void)ctrl_message_size;
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+ChiakiErrorCode chiaki_rudp_send_switch_to_stream_connection_message(ChiakiRudp rudp)
+{
+	(void)rudp;
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+ChiakiErrorCode chiaki_rudp_send_raw(ChiakiRudp rudp, uint8_t *buf, size_t buf_size)
+{
+	(void)rudp; (void)buf; (void)buf_size;
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+ChiakiErrorCode chiaki_rudp_send_recv(ChiakiRudp rudp, RudpMessage *message,
+	uint8_t *buf, size_t buf_size, uint16_t remote_counter,
+	RudpPacketType send_type, RudpPacketType recv_type,
+	size_t min_data_size, size_t tries)
+{
+	(void)rudp; (void)buf; (void)buf_size; (void)remote_counter;
+	(void)send_type; (void)recv_type; (void)min_data_size; (void)tries;
+	if(message) memset(message, 0, sizeof(*message));
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+ChiakiErrorCode chiaki_rudp_select_recv(ChiakiRudp rudp, size_t buf_size,
+	RudpMessage *message)
+{
+	(void)rudp; (void)buf_size;
+	if(message) memset(message, 0, sizeof(*message));
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+ChiakiErrorCode chiaki_rudp_recv_only(ChiakiRudp rudp, size_t buf_size,
+	RudpMessage *message)
+{
+	(void)rudp; (void)buf_size;
+	if(message) memset(message, 0, sizeof(*message));
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+ChiakiErrorCode chiaki_rudp_stop_pipe_select_single(ChiakiRudp rudp,
+	ChiakiStopPipe *stop_pipe, uint64_t timeout)
+{
+	(void)rudp; (void)stop_pipe; (void)timeout;
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+ChiakiErrorCode chiaki_rudp_ack_packet(ChiakiRudp rudp, uint16_t counter_to_ack)
+{
+	(void)rudp; (void)counter_to_ack;
+	return CHIAKI_ERR_UNKNOWN;
+}
+
+void chiaki_rudp_print_message(ChiakiRudp rudp, RudpMessage *message)
+{
+	(void)rudp; (void)message;
+}
+
+void chiaki_rudp_message_pointers_free(RudpMessage *message)
+{
+	/* Real impl frees message->data/subMessage; stubs never allocate them,
+	 * and LAN callers only reach this with a message from a stubbed
+	 * send_recv/recv_only (zeroed above), so there is nothing to free. */
+	if(message) memset(message, 0, sizeof(*message));
+}
+
+ChiakiErrorCode chiaki_rudp_fini(ChiakiRudp rudp)
+{
+	(void)rudp; /* session.c only calls this when rudp != NULL */
+	return CHIAKI_ERR_SUCCESS;
+}
