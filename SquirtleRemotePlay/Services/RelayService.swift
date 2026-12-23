@@ -91,7 +91,8 @@ final class RelayService: ObservableObject {
         stopHosting()
         hostCode = code
         hostState = .connecting
-        let client = MQTTClient(code: code, sessionID: sessionID + "-h")
+        let client = MQTTClient(code: code, sessionID: sessionID + "-h",
+                                qosMarking: settingsProvider?().qosMarkingOn ?? true)
         hostClient = client
         client.onConnected = { [weak self] broker in
             Task { @MainActor in
@@ -276,7 +277,8 @@ final class RelayService: ObservableObject {
         leaveGuest()
         guestCode = code
         guestState = .connecting
-        let client = MQTTClient(code: code, sessionID: sessionID + "-g")
+        let client = MQTTClient(code: code, sessionID: sessionID + "-g",
+                                qosMarking: settingsProvider?().qosMarkingOn ?? true)
         guestClient = client
         client.onConnected = { [weak self] broker in
             Task { @MainActor in
@@ -519,7 +521,9 @@ private final class MQTTClient: NSObject, URLSessionWebSocketDelegate {
     private var seenSet = Set<String>()
     private let queue = DispatchQueue(label: "relay.mqtt")
 
-    init(code: String, sessionID: String) {
+    private let qosMarking: Bool
+    init(code: String, sessionID: String, qosMarking: Bool = true) {
+        self.qosMarking = qosMarking
         let digest = SHA256.hash(data: Data("squirtle-relay-topic:\(code)".utf8))
         topic = "srp1/" + digest.map { String(format: "%02x", $0) }.joined().prefix(32)
         key = SymmetricKey(data: SHA256.hash(data: Data("squirtle-relay-key:\(code)".utf8)))
@@ -542,6 +546,9 @@ private final class MQTTClient: NSObject, URLSessionWebSocketDelegate {
             guard let self, !self.closed else { return }
             let config = URLSessionConfiguration.default
             config.waitsForConnectivity = false
+            // QoS: responsive-data service type gets DSCP/WMM
+            // priority for input + signaling on WiFi.
+            if qosMarking { config.networkServiceType = .responsiveData }
             self.session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
             self.connections = Self.brokers.map { Connection(broker: $0) }
             for conn in self.connections { self.openSocket(conn) }
