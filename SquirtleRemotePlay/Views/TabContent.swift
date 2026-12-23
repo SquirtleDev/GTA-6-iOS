@@ -21,7 +21,7 @@ struct TabContent: View {
     var navBox: MenuNavBox
 
     private var seed: Bool { PreviewSeed.enabled }
-    private var rowH: CGFloat { tab == .host ? 32 : 36 }
+    private var rowH: CGFloat { (tab == .host || tab == .video) ? 32 : 36 }
 
     var body: some View {
         let _ = syncNavBox()
@@ -67,12 +67,12 @@ struct TabContent: View {
     }
     private var rowCount: Int {
         switch tab {
-        case .guest: return 9
-        case .video: return 15
-        case .controller: return 7
+        case .guest: return 10
+        case .video: return 16
+        case .controller: return 12
         case .audio: return 6
-        case .controls: return 9
-        case .host: return 15
+        case .controls: return 11
+        case .host: return 16
         }
     }
     private var scrollbar: some View {
@@ -121,6 +121,7 @@ struct TabContent: View {
                    !code.isEmpty { relay.join(code: code) } else { popup = .joinCode }
             } else { relay.leaveGuest() }
         }
+        openRow("Scan QR Code", 9) { popup = .qrScan }
     }
 
     @ViewBuilder private var videoRows: some View {
@@ -152,6 +153,9 @@ struct TabContent: View {
         toggleRow("Auto-Disable If Slow", Binding(get: { store.s.autoDisableSlowOn },
                                                   set: { store.s.autoDisableSlow = $0 }), 13)
         toggleRow("Stats Overlay", $store.s.statsOverlay, 14)
+        toggleRow("Picture in Picture", Binding(
+            get: { store.s.pictureInPictureOn },
+            set: { store.s.pictureInPicture = $0 }), 15)
     }
 
     @ViewBuilder private var controllerRows: some View {
@@ -162,6 +166,20 @@ struct TabContent: View {
         openRow("Controller Remap", 4) { showScheme = true }
         sliderRow("Menu Haptics Intensity", $store.s.menuHaptics, 5)
         openRow("Test Vibration", 6) { sharedChiakiBridge.testRumble() }
+        toggleRow("Turbo", Binding(get: { store.s.turboOn },
+                                   set: { store.s.turboEnabled = $0 }), 7)
+        cycleRow("Turbo Button", Binding(get: { store.s.turboButtonName },
+                                         set: { store.s.turboButton = $0 }),
+                 InputEffectsConfig.turboButtons, 8)
+        cycleRow("Turbo Rate", Binding(
+            get: { "\(store.s.turboRateValue)/s" },
+            set: { store.s.turboRate = Int($0.dropLast(2)) ?? 10 }),
+                 InputEffectsConfig.turboRates.map { "\($0)/s" }, 9)
+        toggleRow("Macro", Binding(get: { store.s.macroOn },
+                                   set: { store.s.macroEnabled = $0 }), 10)
+        cycleRow("Macro Preset", Binding(get: { store.s.macroPresetName },
+                                         set: { store.s.macroPreset = $0 }),
+                 MacroPresets.names, 11)
     }
 
     @ViewBuilder private var audioRows: some View {
@@ -191,6 +209,11 @@ struct TabContent: View {
         Row(label: "Touch Controls", index: 8, selected: $selected, s: s, height: rowH) {
             CycleText(text: store.s.touchVisibility.rawValue, s: s, dark: selected == 8, arrows: .both)
         } action: { cycleTouchVisibility() }
+        toggleRow("Touchpad Swipe", Binding(
+            get: { store.s.touchpadSwipeOn },
+            set: { store.s.touchpadSwipe = $0 }), 9)
+        toggleRow("Mouse Look", Binding(get: { store.s.mouseLookOn },
+                                        set: { store.s.mouseLook = $0 }), 10)
     }
 
     @ViewBuilder private var hostRows: some View {
@@ -224,6 +247,10 @@ struct TabContent: View {
         toggleRow("Host Override", $store.s.hostOverride, 12)
         toggleRow("Auto Next Guest", $store.s.autoNextGuest, 13)
         wifiRow(14)
+        Row(label: "Ban List", index: 15, selected: $selected, s: s, height: rowH) {
+            CycleText(text: "\(store.s.bannedGuestList.count) banned",
+                      s: s, dark: selected == 15)
+        } action: { popup = .banList }
     }
 
     private func infoRow(_ label: String, _ value: String, _ i: Int) -> some View {
@@ -365,6 +392,10 @@ struct TabContent: View {
                                      { store.s.autoDisableSlow = $0 }, intent)
         case (.video, 14): navToggle({ store.s.statsOverlay },
                                      { store.s.statsOverlay = $0 }, intent)
+        case (.video, 15): navToggle({ store.s.pictureInPictureOn },
+                                     { store.s.pictureInPicture = $0 }, intent)
+        case (.guest, 9):
+            if intent == .cross { MenuSounds.shared.play(.select); popup = .qrScan }
         // Controller
         case (.controller, 0): navSlider({ store.s.vibrationStrength },
                                          { store.s.vibrationStrength = $0 }, intent)
@@ -377,6 +408,19 @@ struct TabContent: View {
         case (.controller, 5): navSlider({ store.s.menuHaptics },
                                          { store.s.menuHaptics = $0 }, intent)
         case (.controller, 6): if intent == .cross { sharedChiakiBridge.testRumble() }
+        case (.controller, 7): navToggle({ store.s.turboOn },
+                                         { store.s.turboEnabled = $0 }, intent)
+        case (.controller, 8): navCycle({ store.s.turboButtonName },
+                                        { store.s.turboButton = $0 },
+                                        InputEffectsConfig.turboButtons, dir)
+        case (.controller, 9): navCycle({ "\(store.s.turboRateValue)/s" },
+                                        { store.s.turboRate = Int($0.dropLast(2)) ?? 10 },
+                                        InputEffectsConfig.turboRates.map { "\($0)/s" }, dir)
+        case (.controller, 10): navToggle({ store.s.macroOn },
+                                          { store.s.macroEnabled = $0 }, intent)
+        case (.controller, 11): navCycle({ store.s.macroPresetName },
+                                         { store.s.macroPreset = $0 },
+                                         MacroPresets.names, dir)
         // Audio
         case (.audio, 0): navToggle({ store.s.voiceChat }, { store.s.voiceChat = $0 }, intent)
         case (.audio, 1): navSlider({ store.s.gameVolume }, { store.s.gameVolume = $0 }, intent)
@@ -407,6 +451,30 @@ struct TabContent: View {
                 MenuSounds.shared.play(.select)
                 store.s.controlType = .keyboardMouse; showScheme = true
             }
+        case (.controls, 9): navToggle({ store.s.touchpadSwipeOn },
+                                       { store.s.touchpadSwipe = $0 }, intent)
+        case (.controls, 10): navToggle({ store.s.mouseLookOn },
+                                        { store.s.mouseLook = $0 }, intent)
+        case (.video, 15):
+            return ("PICTURE IN PICTURE",
+                    ["Stream keeps playing in a floating window when you leave the app. PiP button on the stream screen too.",
+                     "On by default. Enhancement pauses while PiP is up (PiP needs the plain video path) and comes back after."], true)
+        case (.controller, 7), (.controller, 8), (.controller, 9):
+            return ("TURBO",
+                    ["Hold the chosen button and it pulses at the chosen rate instead of staying held. Works for touch, controller, KBM and guest input.",
+                     "Off by default. Pick the button and rate below it."], true)
+        case (.controller, 10), (.controller, 11):
+            return ("MACRO",
+                    ["MACRO button on the stream/guest screen runs the chosen preset sequence (Sprint Jump, Aim + Shoot, Dodge Roll and more).",
+                     "Off by default. Turn it on, pick a preset, tap MACRO in game."], true)
+        case (.controls, 9):
+            return ("TOUCHPAD SWIPE",
+                    ["Drag on empty screen area = DualSense touchpad finger, sent to the PS5 as real touchpad coords. Quick tap = touchpad click.",
+                     "Off by default — empty-area drags do nothing until you turn this on."], true)
+        case (.controls, 10):
+            return ("MOUSE LOOK",
+                    ["Keyboard & Mouse: mouse movement aims (right stick). Clicks always work in KBM mode: left = shoot, right = aim, wheel = weapon.",
+                     "Off by default. WASD move, IJKL look, Shift/double-W sprint, Space jump."], true)
         case (.controls, 8):
             let all = TouchVisibility.allCases
             let i = all.firstIndex(of: store.s.touchVisibility) ?? 0
@@ -441,6 +509,8 @@ struct TabContent: View {
             MenuSounds.shared.play(.adjust)
         case (.host, 12): navToggle({ store.s.hostOverride }, { store.s.hostOverride = $0 }, intent)
         case (.host, 13): navToggle({ store.s.autoNextGuest }, { store.s.autoNextGuest = $0 }, intent)
+        case (.host, 15):
+            if intent == .cross { MenuSounds.shared.play(.select); popup = .banList }
         default: break // info / WiFi rows: nothing to adjust
         }
     }
@@ -565,8 +635,18 @@ struct TabContent: View {
             Text("Codes never expire — refreshing generates a new code and kills the old one. You approve every guest before they can play.")
                 .font(s.f(18, .semibold)).foregroundStyle(.white)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(store.s.joinCode.isEmpty ? "—" : store.s.joinCode)
-                .font(s.hf(38)).foregroundStyle(.white).noWrap().padding(.top, s.h(2))
+            HStack(alignment: .center, spacing: s.w(18)) {
+                Text(store.s.joinCode.isEmpty ? "—" : store.s.joinCode)
+                    .font(s.hf(38)).foregroundStyle(.white).noWrap()
+                if let qr = JoinQR.image(code: store.s.joinCode) {
+                    Image(uiImage: qr).interpolation(.none).resizable()
+                        .frame(width: s.h(84), height: s.h(84))
+                        .background(Color.white)
+                        .overlay(Rectangle().stroke(Theme.pink, lineWidth: 2))
+                }
+            }.padding(.top, s.h(2))
+            Text("Guest scans this QR (Guest tab > Scan QR Code) instead of typing.")
+                .font(s.f(15)).foregroundStyle(Theme.muted).noWrap()
             if !seed {
                 Text(relay.hostStatusText)
                     .font(s.f(17, .semibold)).foregroundStyle(Theme.pink).noWrap()
@@ -575,6 +655,7 @@ struct TabContent: View {
                         Text("Playing: \(a.name)").font(s.f(17))
                             .foregroundStyle(Theme.lavender).noWrap()
                         FooterPrompt(label: "KICK", symbol: "△", s: s) { relay.kick(id: a.id) }
+                        FooterPrompt(label: "BAN", symbol: "□", s: s) { relay.ban(a) }
                     }
                 }
                 ForEach(Array(relay.queue.waiting.enumerated()), id: \.element.id) { i, g in
@@ -582,6 +663,7 @@ struct TabContent: View {
                         Text("Queue #\(i + 1): \(g.name) (watching)")
                             .font(s.f(17)).foregroundStyle(Theme.lavender).noWrap()
                         FooterPrompt(label: "KICK", symbol: "△", s: s) { relay.kick(id: g.id) }
+                        FooterPrompt(label: "BAN", symbol: "□", s: s) { relay.ban(g) }
                     }
                 }
                 if relay.queue.active == nil, !relay.queue.waiting.isEmpty,
@@ -717,6 +799,26 @@ struct TabContent: View {
         case (.audio, 5):
             return ("MENU SOUND VOLUME", ["Volume of the menu clicks and tab sounds.",
                                           "Set to 0 to silence the menus."], false)
+        case (.video, 15):
+            return ("PICTURE IN PICTURE",
+                    ["Stream keeps playing in a floating window when you leave the app. PiP button on the stream screen too.",
+                     "On by default. Enhancement pauses while PiP is up (PiP needs the plain video path) and comes back after."], true)
+        case (.controller, 7), (.controller, 8), (.controller, 9):
+            return ("TURBO",
+                    ["Hold the chosen button and it pulses at the chosen rate instead of staying held. Works for touch, controller, KBM and guest input.",
+                     "Off by default. Pick the button and rate below it."], true)
+        case (.controller, 10), (.controller, 11):
+            return ("MACRO",
+                    ["MACRO button on the stream/guest screen runs the chosen preset sequence (Sprint Jump, Aim + Shoot, Dodge Roll and more).",
+                     "Off by default. Turn it on, pick a preset, tap MACRO in game."], true)
+        case (.controls, 9):
+            return ("TOUCHPAD SWIPE",
+                    ["Drag on empty screen area = DualSense touchpad finger, sent to the PS5 as real touchpad coords. Quick tap = touchpad click.",
+                     "Off by default — empty-area drags do nothing until you turn this on."], true)
+        case (.controls, 10):
+            return ("MOUSE LOOK",
+                    ["Keyboard & Mouse: mouse movement aims (right stick). Clicks always work in KBM mode: left = shoot, right = aim, wheel = weapon.",
+                     "Off by default. WASD move, IJKL look, Shift/double-W sprint, Space jump."], true)
         case (.controls, 8):
             return ("TOUCH CONTROLS",
                     ["Auto-Hide hides the touch buttons when a controller connects, and brings them back when it disconnects.",
