@@ -7,7 +7,17 @@ enum GuestPermission: String, Codable, CaseIterable { case view = "View", contro
 
 struct AppSettings: Codable, Equatable {
     // Video
-    var quality = "1080p60"; var upscale = "FSR-style"; var frameGen = "Motion · 120"
+    var quality = "1080p60"
+    /// Real enhancement (FrameEnhancer). Remembered defaults:
+    /// upscale Sharp, framegen Off, target 120, motion vectors
+    /// Off, auto-disable if slow On.
+    var upscale = "Sharp"; var frameGen = "Off"
+    var frameGenTarget: Int? = nil
+    var frameGenTargetValue: Int { frameGenTarget ?? 120 }
+    var motionVectors: Bool? = nil
+    var motionVectorsOn: Bool { motionVectors ?? false }
+    var autoDisableSlow: Bool? = nil
+    var autoDisableSlowOn: Bool { autoDisableSlow ?? true }
     /// Host-only stream codec. Optional so settings saved before this
     /// row existed still decode (missing key -> default H.264).
     var codec: String? = "H.264"
@@ -86,7 +96,14 @@ enum PreviewSeed {
             v.joinCode = "SQRT-7K2P"
             s = v
         } else if let d = UserDefaults.standard.data(forKey: key),
-           let v = try? JSONDecoder().decode(AppSettings.self, from: d) { s = v }
+           var v = try? JSONDecoder().decode(AppSettings.self, from: d) {
+            // Pre-real-framegen saves carry the placeholder
+            // "Motion · 120"; remembered default is Off.
+            if v.frameGenTarget == nil && v.frameGen != "Off" {
+                v.frameGen = "Off"; v.frameGenTarget = 120
+            }
+            s = v
+        }
         else { s = AppSettings() }
     }
     private func save() {
