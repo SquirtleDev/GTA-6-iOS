@@ -8,6 +8,10 @@ enum GuestPermission: String, Codable, CaseIterable { case view = "View", contro
 struct AppSettings: Codable, Equatable {
     // Video
     var quality = "1080p60"; var upscale = "FSR-style"; var frameGen = "Motion · 120"
+    /// Host-only stream codec. Optional so settings saved before this
+    /// row existed still decode (missing key -> default H.264).
+    var codec: String? = "H.264"
+    var codecName: String { codec ?? "H.264" }
     var hdr = true; var statsOverlay = true; var inputDelayCompensation = true
     // Controller
     var vibrationStrength = 10.0; var deadzoneLeft = 4.0; var deadzoneRight = 4.0; var menuHaptics = 7.0
