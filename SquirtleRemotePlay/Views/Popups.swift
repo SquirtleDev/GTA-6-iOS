@@ -55,7 +55,7 @@ struct PopupView: View {
                                 HStack(spacing: s.w(10)) {
                                     Image(systemName: "person.crop.circle.fill")
                                     Text(PairedHostStore.loadPSNAccountID() != nil
-                                         ? "PSN SIGNED IN \u2713 — TAP TO SWITCH"
+                                         ? "PSN SIGNED IN ✓ — TAP TO SWITCH"
                                          : "SIGN IN TO PSN (AUTO ACCOUNT ID)")
                                 }
                                 .font(s.hf(19)).foregroundStyle(Theme.ink)
@@ -240,15 +240,15 @@ struct PopupView: View {
 
     private func psnLogin() async {
         guard !busy else { return }
-        busy = true; status = "Opening Sony sign-in\u2026"
+        busy = true; status = "Opening Sony sign-in…"
         do {
             let id = try await PSNLogin.shared.fetchAccountID()
             PairedHostStore.savePSNAccountID(id)
             psnID = id.base64EncodedString()
-            status = "PSN signed in \u2713 Account ID saved. Enter PS5 code + PAIR."
+            status = "PSN signed in ✓ Account ID saved. Enter PS5 code + PAIR."
             MenuSounds.shared.play(.popupYes)
         } catch {
-            status = "PSN SIGN-IN FAILED \u2014 \(error.localizedDescription)"
+            status = "PSN SIGN-IN FAILED — \(error.localizedDescription)"
             MenuSounds.shared.play(.backCancel)
         }
         busy = false
