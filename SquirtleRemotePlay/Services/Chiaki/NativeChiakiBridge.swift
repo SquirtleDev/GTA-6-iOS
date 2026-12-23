@@ -167,7 +167,7 @@ final class NativeChiakiBridge: ChiakiBridge {
 
     // Called from C callbacks (chiaki threads).
     fileprivate func handleEvent(type: Int32, message: String) {
-        switch type {
+        switch Int(type) {
         case SRP_EV_CONNECTED: onEvent?(.connected)
         case SRP_EV_QUIT: onEvent?(.disconnected(reason: message))
         case SRP_EV_LOGIN_PIN_REQUEST:
