@@ -72,7 +72,7 @@ fi
 
 # ---- chiaki seam + lib ----------------------------------------------------
 cmake -S Native -B "$BUILD" \
-  -DCMAKE_TOOLCHAIN_FILE="$ROOT/Native/cmake/ios.toolchain.cmake" \
+  -DCMAKE_TOOLCHAIN_FILE="$PWD/Native/cmake/ios.toolchain.cmake" \
   -DIOS_PLATFORM="$PLATFORM" \
   -DCMAKE_BUILD_TYPE=Release
 cmake --build "$BUILD" -j"$(sysctl -n hw.ncpu)"
