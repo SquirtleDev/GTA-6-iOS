@@ -220,14 +220,6 @@ final class GuestVideoHostView: UIView {
         super.layoutSubviews(); attach()
     }
     func attach() {
-        let layer = MediaRelay.shared.guestDecoder.displayLayer
-        if layer.superlayer !== self.layer { self.layer.addSublayer(layer) }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.frame = bounds
-        layer.videoGravity = aspect == "Fill" ? .resizeAspectFill
-            : aspect == "Stretch" ? .resize : .resizeAspect
-        layer.contentsScale = window?.screen.scale ?? UIScreen.main.scale
-        CATransaction.commit()
+        MediaRelay.shared.guestDecoder.attach(to: self, aspect: aspect)
     }
 }
