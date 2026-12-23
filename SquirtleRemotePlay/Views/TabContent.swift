@@ -16,11 +16,13 @@ struct TabContent: View {
     @Binding var showScheme: Bool
     @Binding var showWatch: Bool
     @Binding var showStream: Bool
+    var navBox: MenuNavBox
 
     private var seed: Bool { PreviewSeed.enabled }
     private var rowH: CGFloat { tab == .host ? 32 : 36 }
 
     var body: some View {
+        let _ = syncNavBox()
         HStack(alignment: .top, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(sectionTitle).font(s.hf(20)).foregroundStyle(.white).noWrap()
@@ -259,6 +261,142 @@ struct TabContent: View {
         let i = all.firstIndex(of: store.s.touchVisibility) ?? 0
         store.s.touchVisibility = all[(i + 1) % all.count]
         MenuSounds.shared.play(.adjust)
+    }
+
+    // MARK: Controller navigation (finger actions above unchanged)
+
+    private func syncNavBox() {
+        navBox.performRow = { intent, row in perform(intent, row: row) }
+    }
+
+    private func navCycle(_ get: () -> String, _ set: (String) -> Void,
+                          _ opts: [String], _ dir: Int) {
+        let i = opts.firstIndex(of: get()) ?? 0
+        set(opts[MenuNavLogic.cycledIndex(current: i, delta: dir, count: opts.count)])
+        MenuSounds.shared.play(.adjust)
+    }
+    private func navToggle(_ get: () -> Bool, _ set: (Bool) -> Void,
+                           _ intent: MenuIntent) {
+        if intent == .cross {
+            set(!get()); MenuSounds.shared.play(.toggle)
+        } else if let v = MenuNavLogic.toggled(current: get(),
+                                               delta: intent == .left ? -1 : 1) {
+            set(v); MenuSounds.shared.play(.toggle)
+        }
+    }
+    private func navSlider(_ get: () -> Double, _ set: (Double) -> Void,
+                           _ intent: MenuIntent) {
+        let v = MenuNavLogic.adjustedSlider(value: get(),
+                                            delta: intent == .left ? -1 : 1)
+        if v != get() { set(v); MenuSounds.shared.play(.adjust) }
+    }
+
+    /// Left/Right adjust, Cross activates — same outcomes as tapping
+    /// the row, for every row on every tab. Info rows do nothing.
+    private func perform(_ intent: MenuIntent, row: Int) {
+        let dir = intent == .left ? -1 : 1
+        switch (tab, row) {
+        // Guest
+        case (.guest, 0): if intent == .cross { MenuSounds.shared.play(.select); popup = .joinCode }
+        case (.guest, 5): navToggle({ store.s.reconnectAutoResume },
+                                    { store.s.reconnectAutoResume = $0 }, intent)
+        case (.guest, 7):
+            if intent == .cross {
+                MenuSounds.shared.play(.select)
+                if relay.guestState == .idle {
+                    if let code = UserDefaults.standard.string(forKey: "guestJoinCode"),
+                       !code.isEmpty { relay.join(code: code) } else { popup = .joinCode }
+                } else { relay.leaveGuest() }
+            }
+        // Video
+        case (.video, 0): navCycle({ store.s.quality }, { store.s.quality = $0 },
+                                   ["720p30", "720p60", "1080p60", "1080p30"], dir)
+        case (.video, 1): navCycle({ store.s.codecName }, { store.s.codec = $0 },
+                                   ["H.264", "H.265"], dir)
+        case (.video, 2): navCycle({ store.s.upscale }, { store.s.upscale = $0 },
+                                   ["Off", "FSR-style", "Sharp", "Bilinear"], dir)
+        case (.video, 3): navCycle({ store.s.frameGen }, { store.s.frameGen = $0 },
+                                   ["Off", "Blend · 60", "Motion · 120"], dir)
+        case (.video, 4): navToggle({ store.s.hdr }, { store.s.hdr = $0 }, intent)
+        case (.video, 5): navToggle({ store.s.statsOverlay },
+                                    { store.s.statsOverlay = $0 }, intent)
+        case (.video, 6): navToggle({ store.s.inputDelayCompensation },
+                                    { store.s.inputDelayCompensation = $0 }, intent)
+        case (.video, 7): navCycle({ store.s.aspectName }, { store.s.aspect = $0 },
+                                   ["16:9", "Fill", "Stretch"], dir)
+        // Controller
+        case (.controller, 0): navSlider({ store.s.vibrationStrength },
+                                         { store.s.vibrationStrength = $0 }, intent)
+        case (.controller, 1): navSlider({ store.s.deadzoneLeft },
+                                         { store.s.deadzoneLeft = $0 }, intent)
+        case (.controller, 2): navSlider({ store.s.deadzoneRight },
+                                         { store.s.deadzoneRight = $0 }, intent)
+        case (.controller, 3): if intent == .cross { MenuSounds.shared.play(.select); showTouchEditor = true }
+        case (.controller, 4): if intent == .cross { MenuSounds.shared.play(.select); showScheme = true }
+        case (.controller, 5): navSlider({ store.s.menuHaptics },
+                                         { store.s.menuHaptics = $0 }, intent)
+        // Audio
+        case (.audio, 0): navToggle({ store.s.voiceChat }, { store.s.voiceChat = $0 }, intent)
+        case (.audio, 1): navSlider({ store.s.gameVolume }, { store.s.gameVolume = $0 }, intent)
+        case (.audio, 2): navToggle({ store.micEnabled }, { store.micEnabled = $0 }, intent)
+        case (.audio, 3): navSlider({ store.s.micVolume }, { store.s.micVolume = $0 }, intent)
+        case (.audio, 4): navSlider({ store.s.menuSoundVolume },
+                                    { store.s.menuSoundVolume = $0 }, intent)
+        // Controls
+        case (.controls, 0): if intent == .cross { MenuSounds.shared.play(.select); showTouchEditor = true }
+        case (.controls, 1): navSlider({ store.s.buttonSize }, { store.s.buttonSize = $0 }, intent)
+        case (.controls, 2): navSlider({ store.s.buttonOpacity },
+                                       { store.s.buttonOpacity = $0 }, intent)
+        case (.controls, 3): if intent == .cross { MenuSounds.shared.play(.select); showScheme = true }
+        case (.controls, 4): navToggle({ store.s.leftHandedFlip },
+                                       { store.s.leftHandedFlip = $0 }, intent)
+        case (.controls, 5): if intent == .cross { MenuSounds.shared.play(.select); store.resetLayout() }
+        case (.controls, 6):
+            let all = ControlType.allCases
+            let i = all.firstIndex(of: store.s.controlType) ?? 0
+            store.s.controlType = all[MenuNavLogic.cycledIndex(current: i, delta: dir, count: all.count)]
+            MenuSounds.shared.play(.adjust)
+        case (.controls, 7):
+            if intent == .cross {
+                MenuSounds.shared.play(.select)
+                store.s.controlType = .keyboardMouse; showScheme = true
+            }
+        case (.controls, 8):
+            let all = TouchVisibility.allCases
+            let i = all.firstIndex(of: store.s.touchVisibility) ?? 0
+            store.s.touchVisibility = all[MenuNavLogic.cycledIndex(current: i, delta: dir, count: all.count)]
+            MenuSounds.shared.play(.adjust)
+        // Host
+        case (.host, 0):
+            if intent == .cross {
+                MenuSounds.shared.play(.select)
+                if store.s.paired { showStream = true } else { popup = .pairing }
+            }
+        case (.host, 1): if intent == .cross { MenuSounds.shared.play(.select); store.refreshJoinCode() }
+        case (.host, 2): navToggle({ store.s.guestInput }, { store.s.guestInput = $0 }, intent)
+        case (.host, 3): navToggle({ store.s.pauseInput }, { store.s.pauseInput = $0 }, intent)
+        case (.host, 5): navToggle({ store.s.blockPSButton }, { store.s.blockPSButton = $0 }, intent)
+        case (.host, 6): navToggle({ store.s.blockOptionsButton },
+                                   { store.s.blockOptionsButton = $0 }, intent)
+        case (.host, 7): navToggle({ store.s.blockCaptureButton },
+                                   { store.s.blockCaptureButton = $0 }, intent)
+        case (.host, 8): navToggle({ store.s.backgroundHosting },
+                                   { store.s.backgroundHosting = $0 }, intent)
+        case (.host, 9): navToggle({ store.s.lowLatencyMode },
+                                   { store.s.lowLatencyMode = $0 }, intent)
+        case (.host, 10):
+            store.s.guestPermission = store.s.guestPermission == .control ? .view : .control
+            MenuSounds.shared.play(.adjust)
+        case (.host, 11):
+            let opts = [15, 30, 60, 120]
+            let i = opts.firstIndex(of: store.s.sessionTimerMinutes) ?? 2
+            store.s.sessionTimerMinutes =
+                opts[MenuNavLogic.cycledIndex(current: i, delta: dir, count: opts.count)]
+            MenuSounds.shared.play(.adjust)
+        case (.host, 12): navToggle({ store.s.hostOverride }, { store.s.hostOverride = $0 }, intent)
+        case (.host, 13): navToggle({ store.s.autoNextGuest }, { store.s.autoNextGuest = $0 }, intent)
+        default: break // info / WiFi rows: nothing to adjust
+        }
     }
 
     /// Queue watch: only while queued behind someone playing; hidden
