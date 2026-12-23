@@ -8,6 +8,7 @@
  * miniupnpc/libevent internet path is stubbed out (Native/remote_stubs.c).
  */
 #define _POSIX_C_SOURCE 200809L
+#define _DARWIN_C_SOURCE 1
 #define _DEFAULT_SOURCE 1
 
 #include "srp_chiaki.h"
