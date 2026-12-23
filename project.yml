@@ -16,13 +16,13 @@ targets:
     platform: iOS
     sources:
       - path: SquirtleRemotePlay
-    info:
-      path: SquirtleRemotePlay/Info.plist
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.squirtle.remoteplay
         PRODUCT_NAME: SquirtleRemotePlay
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_PREVIEWS: YES
+        GENERATE_INFOPLIST_FILE: "NO"
+        INFOPLIST_FILE: SquirtleRemotePlay/Info.plist
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
