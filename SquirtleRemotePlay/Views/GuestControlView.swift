@@ -223,16 +223,20 @@ struct GuestControlView: View {
     private func stick(_ s: S, left: Bool, label: String) -> some View {
         let vx = left ? touch.leftX : touch.rightX
         let vy = left ? touch.leftY : touch.rightY
+        // Left stick pushed past its ring = sprint (L3 held),
+        // identical to the host overlay.
+        let sprinting = left && activeSticks.contains("SPRINT")
         return ZStack {
-            Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5)
+            Circle().stroke(sprinting ? Theme.pink : Color.white.opacity(0.8),
+                            lineWidth: sprinting ? 3 : 1.5)
                 .frame(width: s.h(112), height: s.h(112))
             Circle().fill(activeSticks.contains(label) ? Theme.pink.opacity(0.85) : Color.black.opacity(0.5))
                 .frame(width: s.h(62), height: s.h(62))
                 .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
                 .offset(x: CGFloat(vx) / 32767 * s.h(25),
                         y: CGFloat(vy) / 32767 * s.h(25))
-            Text(label).font(s.hf(17)).foregroundStyle(.white).noWrap()
-        }.scaleEffect(scale).opacity(opacity)
+            Text(sprinting ? "SPRINT" : label).font(s.hf(17)).foregroundStyle(.white).noWrap()
+        }.scaleEffect(scale).opacity(sprinting ? 1 : opacity)
     }
 
     private func psButton(_ s: S) -> some View {
