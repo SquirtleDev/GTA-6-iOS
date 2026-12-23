@@ -120,6 +120,10 @@ struct ContentView: View {
             MediaRelay.shared.onIDRRequest = {
                 sharedChiakiBridge.requestIDR()
             }
+            MediaRelay.shared.parameterSetProvider = { codec in
+                (sharedChiakiBridge as? NativeChiakiBridge)?
+                    .decoder.parameterSetData(codec: codec)
+            }
             MediaRelay.shared.guestVolume = Float(store.s.gameVolume / 10)
             if !store.s.joinCode.isEmpty { relay.startHosting(code: store.s.joinCode) }
             _ = await sharedChiakiBridge.discover()
