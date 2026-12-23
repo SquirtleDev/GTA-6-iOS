@@ -1,0 +1,57 @@
+import Foundation
+import Security
+
+/// Pairing keys for one console. Keychain only — never UserDefaults,
+/// never logs. registKeyHex is kept alongside the padded key bytes
+/// because the wake credential is the hex string parsed as an integer
+/// (see srp_credential_from_hex / PsWake in Squirtle Dashboard).
+struct PairedHost: Codable, Equatable {
+    var consoleID: String
+    var name: String
+    var host: String
+    var isPS5: Bool
+    var registKey: Data       // 16 bytes, zero-padded parsed key
+    var registKeyHex: String  // console hex form, for wake credential
+    var morning: Data         // exactly 16 bytes (rp_key)
+}
+
+enum PairedHostStore {
+    private static let service = "com.squirtle.remoteplay.paired-host"
+
+    static func save(_ paired: PairedHost) {
+        guard let data = try? JSONEncoder().encode(paired) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: paired.consoleID,
+        ]
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    static func load(consoleID: String) -> PairedHost? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: consoleID,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data else { return nil }
+        return try? JSONDecoder().decode(PairedHost.self, from: data)
+    }
+
+    static func delete(consoleID: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: consoleID,
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+}
