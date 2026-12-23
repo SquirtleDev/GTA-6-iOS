@@ -17,8 +17,12 @@ jobs:
       - name: Cache native deps (Opus + OpenSSL)
         uses: actions/cache@v4
         with:
-          path: Native/deps
-          key: chiaki-deps-${{ hashFiles('scripts/build-chiaki-ios.sh') }}
+          path: |
+            Native/deps
+            Native/vendor
+          key: chiaki-deps-${{ runner.arch }}-${{ hashFiles('scripts/build-chiaki-ios.sh', 'scripts/fetch-chiaki.sh') }}
+          restore-keys: |
+            chiaki-deps-${{ runner.arch }}-
 
       - name: Fetch pinned chiaki-ng (LAN-only subset)
         env:
