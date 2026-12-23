@@ -261,7 +261,7 @@ struct TabContent: View {
                     if let url = Bundle.main.url(forResource: "gameplay", withExtension: "jpg"),
                        let img = UIImage(contentsOfFile: url.path) {
                         Image(uiImage: img).resizable().scaledToFill()
-                            .frame(width: s.w(300), height: s.h(168)).clipped()
+                            .frame(width: s.w(300), height: s.h(150)).clipped()
                     }
                     VStack {
                         HStack {
@@ -278,7 +278,7 @@ struct TabContent: View {
                         }
                         .padding(.horizontal, s.w(10)).frame(height: s.h(26))
                         .background(Color.black.opacity(0.75))
-                    }.frame(width: s.w(300), height: s.h(168))
+                    }.frame(width: s.w(300), height: s.h(150))
                 }
                 .overlay(Rectangle().stroke(Color.white.opacity(0.5), lineWidth: 1))
                 .onTapGesture { showWatch = true }
