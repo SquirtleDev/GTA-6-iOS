@@ -34,11 +34,20 @@ final class NativeChiakiBridge: ChiakiBridge {
         decoder.onLog = { [weak self] message in
             self?.onEvent?(.log(message))
         }
+        controllerInput.onRumbleLog = { [weak self] message in
+            self?.onEvent?(.log(message))
+        }
     }
 
     func setTouchState(_ state: ControllerState) {
         controllerInput.touchState = state
     }
+
+    func setGuestState(_ state: ControllerState) {
+        controllerInput.guestState = state
+    }
+
+    func testRumble() { controllerInput.testRumble() }
 
     func configureInput(deadzoneLeft: Double, deadzoneRight: Double, vibration: Double) {
         controllerInput.deadzoneLeftPercent = deadzoneLeft
