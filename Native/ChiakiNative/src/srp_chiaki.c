@@ -50,15 +50,17 @@ static bool g_log_inited = false;
 static ChiakiOpusDecoder g_opus;
 static ChiakiAudioSink g_opus_sink;
 static bool g_opus_inited = false;
-/* PS5 DualSense haptics arrive as a SEPARATE Opus stream, not the
- * classic rumble packet (that is PS4-era). Without a haptics sink
- * chiaki decoded/discarded them and game vibration never fired,
- * even though the test buzz worked. Second decoder -> per-channel
- * RMS -> on_rumble(left, right). */
-static ChiakiOpusDecoder g_haptics_opus;
-static ChiakiAudioSink g_haptics_sink;
-static bool g_haptics_inited = false;
-static atomic_int g_haptics_channels = 0;
+/* PS5 DualSense haptics arrive as a separate stream, not the
+ * classic rumble packet (that is PS4-era). CRITICAL: despite the
+ * Takion AV header claiming Opus, haptics payloads are RAW PCM
+ * (S16LE stereo @ 3 kHz, chiaki-ng HapticsFrameCb consumes them
+ * directly) and chiaki never calls haptics_sink.header_cb (only
+ * audio_sink gets the streaminfo header). The previous build fed
+ * them to a second Opus decoder that therefore never initialized:
+ * every haptics frame was dropped ("opus decoder is not
+ * initialized") and game vibration never fired. Parse the PCM
+ * directly -> per-channel level -> on_rumble(left, right). */
+static atomic_int g_haptics_seen = 0; /* first-frame log once/session */
 static bool g_tearing_down = false;
 static bool g_lib_inited = false;
 static atomic_int g_audio_channels = 0;
@@ -244,50 +246,58 @@ static void opus_frame_cb(int16_t *buf, size_t samples_count, void *user)
 		cb.on_audio_pcm((const uint8_t *)buf, bytes, u);
 }
 
-static void haptics_header_cb(ChiakiAudioHeader *header, void *user)
-{
-	(void)user;
-	if(!header)
-		return;
-	atomic_store(&g_haptics_channels, (int)header->channels);
-	if(g_haptics_sink.header_cb)
-		g_haptics_sink.header_cb(header, g_haptics_sink.user);
-}
-
 static void haptics_frame_cb(uint8_t *buf, size_t buf_size, void *user)
 {
 	(void)user;
-	if(g_haptics_sink.frame_cb)
-		g_haptics_sink.frame_cb(buf, buf_size, g_haptics_sink.user);
-}
-
-static void haptics_pcm_cb(int16_t *buf, size_t samples_count, void *user)
-{
-	(void)user;
 	note_cb_thread();
-	int channels = atomic_load(&g_haptics_channels);
-	if(!buf || samples_count == 0 || channels <= 0 || channels > 8 ||
-	   samples_count > 1024 * 1024)
+	/* Raw S16LE stereo PCM @ 3 kHz (NOT Opus, see above). Silence
+	 * is not transmitted, so a missing/empty frame means no
+	 * vibration; Swift's rumble watchdog stops the motors. */
+	if(!buf || buf_size < 4 || buf_size > 64 * 1024)
 		return;
-	/* Per-channel RMS (ch0 = left motor, ch1 = right; mono feeds
-	 * both). Haptic PCM is quiet, so scale up before clamping;
-	 * Swift applies its own sqrt/floor curve on top. */
+	if(atomic_exchange(&g_haptics_seen, 1) == 0) {
+		char msg[96];
+		snprintf(msg, sizeof(msg),
+		         "haptics stream live: %zu bytes/frame raw PCM",
+		         buf_size);
+		call_event(SRP_EV_LOG, msg);
+	}
+	size_t frames = buf_size / 4; /* 2 channels x int16 */
 	double sumsq[2] = { 0, 0 };
-	for(size_t i = 0; i < samples_count; i++) {
-		for(int ch = 0; ch < 2 && ch < channels; ch++) {
-			double v = buf[i * (size_t)channels + ch] / 32768.0;
-			sumsq[ch] += v * v;
+	double peak[2] = { 0, 0 };
+	for(size_t i = 0; i < frames; i++) {
+		for(int ch = 0; ch < 2; ch++) {
+			/* byte-wise LE read: buf is not guaranteed aligned */
+			const uint8_t *p = buf + i * 4 + (size_t)ch * 2;
+			int16_t v = (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+			double x = v / 32768.0;
+			sumsq[ch] += x * x;
+			double a = x < 0 ? -x : x;
+			if(a > peak[ch])
+				peak[ch] = a;
 		}
 	}
 	int motors[2];
 	for(int ch = 0; ch < 2; ch++) {
-		double rms = channels > ch
-			? sqrt(sumsq[ch] / (double)samples_count) : 0;
-		int value = (int)(rms * 4.0 * 255.0);
+		double rms = sqrt(sumsq[ch] / (double)frames);
+		/* Waveform amplitude -> motor level: peak-weighted so
+		 * short hits register, RMS so sustained buzz tracks. */
+		double level = rms * 1.4 > peak[ch] * 0.85
+			? rms * 1.4 : peak[ch] * 0.85;
+		int value = (int)(level * 255.0 + 0.5);
 		motors[ch] = value > 255 ? 255 : value;
 	}
-	if(channels == 1)
-		motors[1] = motors[0];
+	/* Coalesce: frames arrive ~100/s; only forward meaningful
+	 * changes (or a return to zero) to keep the main thread free. */
+	static atomic_int last_l = -1, last_r = -1;
+	int pl = atomic_load(&last_l), pr = atomic_load(&last_r);
+	int dl = motors[0] - pl; if(dl < 0) dl = -dl;
+	int dr = motors[1] - pr; if(dr < 0) dr = -dr;
+	if(pl >= 0 && dl < 8 && dr < 8 &&
+	   !(motors[0] == 0 && motors[1] == 0 && (pl || pr)))
+		return;
+	atomic_store(&last_l, motors[0]);
+	atomic_store(&last_r, motors[1]);
 	srp_callbacks cb;
 	void *u;
 	if(snapshot_cb(&cb, &u) && cb.on_rumble)
@@ -313,11 +323,7 @@ static void teardown_session(ChiakiSession *session)
 		chiaki_opus_decoder_fini(&g_opus);
 		g_opus_inited = false;
 	}
-	if(g_haptics_inited) {
-		chiaki_opus_decoder_fini(&g_haptics_opus);
-		g_haptics_inited = false;
-	}
-	atomic_store(&g_haptics_channels, 0);
+	atomic_store(&g_haptics_seen, 0);
 	atomic_store(&g_audio_channels, 0);
 	atomic_store(&g_cb_thread, 0);
 	pthread_mutex_lock(&g_lock);
@@ -420,10 +426,7 @@ srp_result srp_start(const srp_stream_config *cfg,
 	chiaki_opus_decoder_set_cb(&g_opus, NULL, opus_frame_cb, NULL);
 	chiaki_opus_decoder_get_sink(&g_opus, &g_opus_sink);
 	g_opus_inited = true;
-	chiaki_opus_decoder_init(&g_haptics_opus, log);
-	chiaki_opus_decoder_set_cb(&g_haptics_opus, NULL, haptics_pcm_cb, NULL);
-	chiaki_opus_decoder_get_sink(&g_haptics_opus, &g_haptics_sink);
-	g_haptics_inited = true;
+	atomic_store(&g_haptics_seen, 0);
 
 	pthread_mutex_lock(&g_lock);
 	g_cb = *callbacks;
@@ -443,10 +446,6 @@ srp_result srp_start(const srp_stream_config *cfg,
 			chiaki_opus_decoder_fini(&g_opus);
 			g_opus_inited = false;
 		}
-		if(g_haptics_inited) {
-			chiaki_opus_decoder_fini(&g_haptics_opus);
-			g_haptics_inited = false;
-		}
 		pthread_mutex_lock(&g_lock);
 		memset(&g_cb, 0, sizeof(g_cb));
 		g_cb_user = NULL;
@@ -458,7 +457,8 @@ srp_result srp_start(const srp_stream_config *cfg,
 	chiaki_session_set_video_sample_cb(session, video_cb, NULL);
 	ChiakiAudioSink sink = { NULL, audio_header_cb, audio_frame_cb };
 	chiaki_session_set_audio_sink(session, &sink);
-	ChiakiAudioSink haptics_sink = { NULL, haptics_header_cb, haptics_frame_cb };
+	/* header_cb NULL on purpose: chiaki never calls it for haptics. */
+	ChiakiAudioSink haptics_sink = { NULL, NULL, haptics_frame_cb };
 	chiaki_session_set_haptics_sink(session, &haptics_sink);
 
 	pthread_mutex_lock(&g_lock);
