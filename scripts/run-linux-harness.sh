@@ -31,5 +31,5 @@ OUT="$(mktemp -d)/test_srp"
   Native/ChiakiNative/src/srp_chiaki.c \
   Tests/harness/fake_chiaki.c \
   Tests/harness/test_srp.c \
-  -lpthread -o "$OUT"
+  -lpthread -lm -o "$OUT"
 "$OUT"
