@@ -1,139 +1,257 @@
 import SwiftUI
 
-/// GTA 6 control-scheme diagram. Only the selected type is shown and its
-/// buttons change accordingly. No text list taking up the editing screen.
-/// Preview radios: double ring, hollow unselected, pink selected (1:1 ref).
+/// GTA 6 control-scheme diagram, 1:1 with previews: settings shell
+/// (SETTINGS + tabs, CONTROLS selected), CONTROL SCHEME type row
+/// (1 / 3 < >), PREVIEW list with hollow double-ring radios (pink
+/// selected center, unselected hollow), ON FOOT title with pink line,
+/// action labels in side columns, only the selected type shown.
+/// No text list taking up the editing screen.
 struct ControlSchemeView: View {
     @EnvironmentObject var store: SettingsStore
     @Environment(\.dismiss) var dismiss
     @State private var preview = "On Foot"
-    private let previews = ["On Foot", "Aiming", "Melee", "Land / Water", "Aircraft", "Bicycle"]
+    private let previews = ["On Foot", "Aiming", "Melee", "Land / Water Vehicles", "Aircraft", "Bicycle"]
 
     var body: some View {
-        ZStack {
-            Backdrop()
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("CONTROL SCHEME").font(Theme.font(30, .bold)).foregroundStyle(.white)
-                    Spacer()
-                    FooterPrompt(label: "BACK", symbol: "○") {
+        GeometryReader { g in
+            let s = S(g.size)
+            ZStack {
+                Backdrop()
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("SETTINGS").font(s.f(27, .bold)).foregroundStyle(.white).noWrap()
+                        .padding(.top, s.h(14))
+                    tabBar(s).padding(.top, s.h(7))
+                    HStack(alignment: .top, spacing: 0) {
+                        leftColumn(s)
+                        diagram(s)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, s.w(21))
+                footer(s)
+            }
+        }
+        .ignoresSafeArea()
+        .onAppear {
+            if PreviewSeed.screen == "scheme-xbox" { store.s.controlType = .xbox }
+            if PreviewSeed.screen == "scheme-kbm" { store.s.controlType = .keyboardMouse }
+        }
+    }
+
+    private func tabBar(_ s: S) -> some View {
+        HStack(spacing: s.w(3)) {
+            ShoulderChip(label: "L1", s: s)
+            ForEach(Tab.allCases, id: \.self) { t in
+                Text(t.rawValue).font(s.f(15, .bold))
+                    .foregroundStyle(t == .controls ? Theme.darkText : .white).noWrap()
+                    .padding(.horizontal, s.w(11)).frame(height: s.h(18))
+                    .background(Parallelogram(slant: s.w(6))
+                        .fill(t == .controls ? Color.white : Theme.tabFill))
+                    .overlay(Parallelogram(slant: s.w(6))
+                        .stroke(t == .controls ? Color.clear : Color.white.opacity(0.55), lineWidth: 1))
+                    .onTapGesture { if t != .controls { dismiss() } }
+            }
+            ShoulderChip(label: "R1", s: s)
+            Spacer()
+        }
+    }
+
+    private func footer(_ s: S) -> some View {
+        VStack {
+            Spacer()
+            HStack(alignment: .bottom) {
+                Text("5 / 6").font(s.f(16)).foregroundStyle(Theme.lavender).noWrap()
+                Spacer()
+                HStack(spacing: s.w(28)) {
+                    FooterPrompt(label: "RESTORE ALL", symbol: "△", s: s) { MenuSounds.shared.play(.select) }
+                    FooterPrompt(label: "RESTORE DEFAULT", symbol: "□", s: s) { MenuSounds.shared.play(.select) }
+                    FooterPrompt(label: "BACK", symbol: "○", s: s) {
                         MenuSounds.shared.play(.backCancel); dismiss()
                     }
                 }
-                HStack(alignment: .top, spacing: 30) {
-                    leftColumn.frame(width: 250)
-                    diagram.frame(maxWidth: .infinity)
-                }
-            }.padding(.horizontal, 36).padding(.vertical, 20)
+            }
+            .padding(.horizontal, s.w(21)).padding(.bottom, s.h(14))
         }
     }
 
-    private var leftColumn: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("CONTROL TYPE").font(Theme.font(16, .bold)).foregroundStyle(Theme.muted)
-            ForEach(ControlType.allCases, id: \.self) { t in
-                Text(t.rawValue.uppercased())
-                    .font(Theme.font(18, t == store.s.controlType ? .bold : .semibold))
-                    .foregroundStyle(t == store.s.controlType ? Theme.pink : .white)
-                    .onTapGesture { store.s.controlType = t; MenuSounds.shared.play(.adjust) }
+    private func leftColumn(_ s: S) -> some View {
+        let typeIndex = (ControlType.allCases.firstIndex(of: store.s.controlType) ?? 0) + 1
+        return HStack(alignment: .top, spacing: s.w(14)) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("CONTROL SCHEME").font(s.f(24, .bold)).foregroundStyle(.white).noWrap()
+                    .padding(.top, s.h(44)).padding(.bottom, s.h(8))
+                HStack {
+                    Text(store.s.controlType.rawValue).font(s.f(20, .bold))
+                        .foregroundStyle(Theme.darkText).noWrap()
+                    Spacer()
+                    Text("\(typeIndex) / 3  < >").font(s.f(20))
+                        .foregroundStyle(Theme.darkText).noWrap()
+                }
+                .padding(.horizontal, s.w(14)).frame(height: s.h(36))
+                .background(Color.white)
+                .contentShape(Rectangle())
+                .onTapGesture { cycleType() }
+                Text("PREVIEW").font(s.f(22, .bold)).foregroundStyle(.white).noWrap()
+                    .padding(.top, s.h(30)).padding(.bottom, s.h(8))
+                ForEach(previews, id: \.self) { p in
+                    HStack {
+                        Text(p).font(s.f(20, p == preview ? .bold : .semibold))
+                            .foregroundStyle(p == preview ? Theme.darkText : Theme.lavender).noWrap()
+                        Spacer()
+                        radio(selected: p == preview, s: s)
+                    }
+                    .padding(.horizontal, s.w(14)).frame(height: s.h(42))
+                    .background(p == preview ? Color.white : Color.clear)
+                    .overlay(alignment: .bottom) {
+                        if p != preview { Rectangle().fill(Theme.divider).frame(height: 1) }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { preview = p; MenuSounds.shared.play(.moveDown) }
+                }
+            }.frame(width: s.w(360))
+            ZStack(alignment: .top) {
+                Rectangle().fill(Color.white.opacity(0.35)).frame(width: max(1, s.w(2)))
+                Rectangle().fill(Color.white).frame(width: max(1.5, s.w(3)), height: s.h(210))
+            }.frame(height: s.h(410)).padding(.top, s.h(44))
+        }
+    }
+    private func cycleType() {
+        let all = ControlType.allCases
+        let i = all.firstIndex(of: store.s.controlType) ?? 0
+        store.s.controlType = all[(i + 1) % all.count]
+        MenuSounds.shared.play(.adjust)
+    }
+    private func radio(selected: Bool, s: S) -> some View {
+        ZStack {
+            Circle().stroke(selected ? Theme.darkText.opacity(0.5) : Theme.muted, lineWidth: 1.5)
+                .frame(width: s.h(19), height: s.h(19))
+            Circle().stroke(Color.black.opacity(0.6), lineWidth: 1)
+                .frame(width: s.h(14), height: s.h(14))
+            if selected { Circle().fill(Theme.pink).frame(width: s.h(10), height: s.h(10)) }
+        }
+    }
+
+    private var leftLabels: [(String, String)] {
+        switch store.s.controlType {
+        case .playStation:
+            return [("MAP", "▭"), ("WEAPON", "L1"), ("AIM", "L2"),
+                    ("PHONE", "D-PAD ↑"), ("SPRINT", "L3"), ("MOVE", "L")]
+        case .xbox:
+            return [("MAP", "VIEW"), ("WEAPON", "LB"), ("AIM", "LT"),
+                    ("PHONE", "D-PAD ↑"), ("SPRINT", "LS"), ("MOVE", "L")]
+        case .keyboardMouse:
+            return [("MOVE", "WASD"), ("SPRINT", "SHIFT"), ("DOUBLE-W", "W x2"),
+                    ("CROUCH", "CTRL"), ("PHONE", "↑"), ("PAUSE / MAP", "ESC")]
+        }
+    }
+    private var rightLabels: [(String, String)] {
+        switch store.s.controlType {
+        case .playStation:
+            return [("PAUSE", "≡"), ("COVER", "R1"), ("SHOOT", "R2"),
+                    ("ENTER / EXIT", "△"), ("CROUCH", "○"), ("JUMP / CLIMB", "✕"),
+                    ("RELOAD", "□"), ("LOOK", "R")]
+        case .xbox:
+            return [("PAUSE", "≡"), ("COVER", "RB"), ("SHOOT", "RT"),
+                    ("ENTER / EXIT", "Y"), ("CROUCH", "B"), ("JUMP / CLIMB", "A"),
+                    ("RELOAD", "X"), ("LOOK", "R")]
+        case .keyboardMouse:
+            return [("LOOK", "IJKL"), ("JUMP", "SPACE"), ("RELOAD", "R"),
+                    ("COVER", "Q"), ("AIM", "Z"), ("SHOOT", "C"), ("MOUSE", "OPT-IN")]
+        }
+    }
+
+    private func diagram(_ s: S) -> some View {
+        VStack(spacing: 0) {
+            Text(preview.uppercased()).font(s.f(24, .bold)).foregroundStyle(.white).noWrap()
+                .padding(.top, s.h(40))
+            Rectangle().fill(Theme.pink).frame(width: max(1.5, s.w(2)), height: s.h(72))
+                .padding(.top, s.h(8))
+            HStack(alignment: .top, spacing: s.w(18)) {
+                labelColumn(leftLabels, alignRight: true, s: s)
+                    .frame(width: s.w(150), alignment: .trailing)
+                deviceGlyph(s)
+                labelColumn(rightLabels, alignRight: false, s: s)
+                    .frame(width: s.w(170), alignment: .leading)
+            }.padding(.top, s.h(6))
+            if store.s.controlType == .keyboardMouse {
+                Text("CLICK = R2 · RIGHT-CLICK = L2").font(s.f(16, .bold))
+                    .foregroundStyle(.white).noWrap().padding(.top, s.h(18))
             }
-            Text("PREVIEW").font(Theme.font(16, .bold)).foregroundStyle(Theme.muted)
-                .padding(.top, 10)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(previews, id: \.self) { p in
-                        HStack(spacing: 10) {
-                            radio(selected: p == preview)
-                            Text(p.uppercased()).font(Theme.font(17))
-                                .foregroundStyle(p == preview ? .white : Theme.lavender)
-                        }.onTapGesture { preview = p; MenuSounds.shared.play(.moveDown) }
+        }
+        .frame(maxWidth: .infinity)
+    }
+    private func labelColumn(_ items: [(String, String)], alignRight: Bool, s: S) -> some View {
+        VStack(alignment: alignRight ? .trailing : .leading, spacing: s.h(30)) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                HStack(spacing: s.w(12)) {
+                    if alignRight {
+                        Text(item.0).font(s.f(18)).foregroundStyle(.white).noWrap()
+                        chip(item.1, s)
+                    } else {
+                        chip(item.1, s)
+                        Text(item.0).font(s.f(18)).foregroundStyle(.white).noWrap()
+                    }
+                }
+            }
+        }.padding(.top, s.h(18))
+    }
+    private func chip(_ t: String, _ s: S) -> some View {
+        Text(t).font(s.f(14, .bold)).foregroundStyle(Theme.darkText).noWrap()
+            .padding(.horizontal, s.w(7)).frame(minWidth: s.h(24), minHeight: s.h(24))
+            .background(RoundedRectangle(cornerRadius: s.h(6)).fill(Color.white))
+            .overlay(RoundedRectangle(cornerRadius: s.h(6)).stroke(Color.black.opacity(0.6), lineWidth: 1))
+    }
+
+    @ViewBuilder private func deviceGlyph(_ s: S) -> some View {
+        switch store.s.controlType {
+        case .playStation, .xbox:
+            Image(systemName: "gamecontroller.fill")
+                .font(.system(size: s.h(230)))
+                .foregroundStyle(Color.white.opacity(0.95))
+                .frame(width: s.w(360), height: s.h(280))
+        case .keyboardMouse:
+            HStack(alignment: .top, spacing: s.w(20)) {
+                keyboard(s)
+                mouse(s)
+            }.frame(width: s.w(430), height: s.h(280), alignment: .top)
+        }
+    }
+
+    private func keyboard(_ s: S) -> some View {
+        let rows: [[(String, Bool, CGFloat)]] = [
+            [("Q", false, 1), ("W", true, 1), ("E", false, 1), ("R", false, 1), ("T", false, 1),
+             ("Y", false, 1), ("U", false, 1), ("I", true, 1), ("O", false, 1), ("P", false, 1)],
+            [("TAB", false, 1), ("A", true, 1), ("S", true, 1), ("D", true, 1), ("F", false, 1),
+             ("G", false, 1), ("H", false, 1), ("J", true, 1), ("K", true, 1), ("L", true, 1)],
+            [("SHIFT", false, 1.6), ("Z", false, 1), ("X", false, 1), ("C", false, 1), ("V", false, 1),
+             ("B", false, 1), ("N", false, 1), ("M", false, 1), ("↑", true, 1)],
+            [("CTRL", false, 1.6), ("SPACE", false, 4.2), ("←", false, 1), ("↓", false, 1), ("→", false, 1)],
+        ]
+        return VStack(spacing: s.h(6)) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                HStack(spacing: s.w(6)) {
+                    ForEach(Array(row.enumerated()), id: \.offset) { _, key in
+                        Text(key.0).font(s.f(14, .bold))
+                            .foregroundStyle(key.1 ? Theme.darkText : .white).noWrap()
+                            .frame(width: s.w(30 * key.2), height: s.h(36))
+                            .background(RoundedRectangle(cornerRadius: s.h(6))
+                                .fill(key.1 ? Theme.pink : Color(red: 0.13, green: 0.10, blue: 0.20)))
                     }
                 }
             }
         }
+        .padding(s.h(10))
+        .background(RoundedRectangle(cornerRadius: s.h(14)).fill(Color.white.opacity(0.92)))
     }
-    private func radio(selected: Bool) -> some View {
-        ZStack {
-            Circle().stroke(Theme.lavender, lineWidth: 1.5).frame(width: 19, height: 19)
-            Circle().stroke(Color.black.opacity(0.6), lineWidth: 1).frame(width: 14, height: 14)
-            if selected { Circle().fill(Theme.pink).frame(width: 10, height: 10) }
-            // unselected center stays hollow — background shows through
-        }
-    }
-
-    /// (action, button) pairs per type for GTA 6 On Foot. Other previews
-    /// relabel the same diagram; the selected type only is ever shown.
-    private var labels: [(String, String)] {
-        switch store.s.controlType {
-        case .playStation:
-            return [("MAP", "TOUCHPAD"), ("WEAPON WHEEL", "L1"), ("AIM", "L2"),
-                    ("PHONE", "D-PAD ↑"), ("SPRINT", "L3"), ("MOVE", "L STICK"),
-                    ("PAUSE / MAP", "OPTIONS"), ("COVER", "R1"), ("SHOOT", "R2"),
-                    ("ENTER / EXIT VEHICLE", "△"), ("CROUCH", "○"),
-                    ("JUMP / CLIMB", "✕"), ("RELOAD", "□"), ("LOOK", "R STICK")]
-        case .xbox:
-            return [("MAP", "VIEW"), ("WEAPON WHEEL", "LB"), ("AIM", "LT"),
-                    ("PHONE", "D-PAD ↑"), ("SPRINT", "LS"), ("MOVE", "L STICK"),
-                    ("PAUSE / MAP", "MENU"), ("COVER", "RB"), ("SHOOT", "RT"),
-                    ("ENTER / EXIT VEHICLE", "Y"), ("CROUCH", "B"),
-                    ("JUMP / CLIMB", "A"), ("RELOAD", "X"), ("LOOK", "R STICK")]
-        case .keyboardMouse:
-            // GTA preset (dashboard v1.27): IJKL look primary, mouse opt-in.
-            return [("MOVE", "WASD"), ("LOOK", "IJKL"), ("SPRINT", "SHIFT / DOUBLE-W"),
-                    ("JUMP / HANDBRAKE", "SPACE"), ("CROUCH", "CTRL"), ("RELOAD", "R"),
-                    ("COVER", "Q"), ("AIM", "Z"), ("SHOOT", "C"), ("PHONE", "↑"),
-                    ("PAUSE / MAP", "ESC"), ("MOUSE LOOK (OPT-IN)", "MOUSE"),
-                    ("SHOOT", "CLICK"), ("AIM", "RIGHT-CLICK")]
-        }
-    }
-
-    private var diagram: some View {
-        VStack(spacing: 6) {
-            Text(preview.uppercased()).font(Theme.font(22, .bold)).foregroundStyle(.white)
-            Rectangle().fill(Theme.pink).frame(width: 220, height: 3)
-            HStack(alignment: .top, spacing: 24) {
-                labelColumn(Array(labels.prefix(7)), alignRight: true)
-                deviceGlyph
-                labelColumn(Array(labels.suffix(7)), alignRight: false)
-            }.padding(.top, 18)
-        }
-    }
-    private func labelColumn(_ items: [(String, String)], alignRight: Bool) -> some View {
-        VStack(alignment: alignRight ? .trailing : .leading, spacing: 16) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                HStack(spacing: 8) {
-                    if alignRight { actionText(item) ; buttonChip(item.1) }
-                    else { buttonChip(item.1); actionText(item) }
-                }
+    private func mouse(_ s: S) -> some View {
+        ZStack(alignment: .top) {
+            Capsule().fill(Color.white.opacity(0.95))
+                .overlay(Capsule().stroke(Color.black.opacity(0.5), lineWidth: 1.5))
+            VStack(spacing: 0) {
+                Rectangle().fill(Color.black.opacity(0.6)).frame(width: max(1, s.w(1.5)), height: s.h(22))
+                Capsule().fill(Theme.pink).frame(width: s.w(11), height: s.h(34))
+                    .overlay(Capsule().stroke(Color.black.opacity(0.5), lineWidth: 1))
             }
-        }
-    }
-    private func actionText(_ item: (String, String)) -> some View {
-        Text(item.0).font(Theme.font(16)).foregroundStyle(.white)
-    }
-    private func buttonChip(_ t: String) -> some View {
-        Text(t).font(Theme.font(14, .bold)).foregroundStyle(.white)
-            .padding(.horizontal, 9).padding(.vertical, 5)
-            .background(Capsule().fill(Color.black.opacity(0.45)))
-            .overlay(Capsule().stroke(Color.white.opacity(0.7), lineWidth: 1.2))
-    }
-    @ViewBuilder private var deviceGlyph: some View {
-        switch store.s.controlType {
-        case .playStation:
-            Image(systemName: "gamecontroller.fill")
-                .font(.system(size: 150)).foregroundStyle(.white.opacity(0.92))
-                .frame(width: 300, height: 300)
-        case .xbox:
-            Image(systemName: "gamecontroller.fill")
-                .font(.system(size: 150)).foregroundStyle(Color.black.opacity(0.85))
-                .frame(width: 300, height: 300)
-        case .keyboardMouse:
-            VStack(spacing: 14) {
-                Image(systemName: "keyboard").font(.system(size: 110))
-                    .foregroundStyle(.white.opacity(0.92))
-                Image(systemName: "computermouse.fill").font(.system(size: 64))
-                    .foregroundStyle(.white.opacity(0.92))
-            }.frame(width: 300, height: 300)
-        }
+        }.frame(width: s.w(66), height: s.h(168))
     }
 }
