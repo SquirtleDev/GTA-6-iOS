@@ -66,7 +66,7 @@ struct TabContent: View {
     private var rowCount: Int {
         switch tab {
         case .guest: return 8
-        case .video: return 8
+        case .video: return 11
         case .controller: return 7
         case .audio: return 5
         case .controls: return 9
@@ -126,11 +126,18 @@ struct TabContent: View {
         cycleRow("Upscale", $store.s.upscale, ["Off", "FSR-style", "Sharp", "Bilinear"], 2)
         cycleRow("Frame Gen", $store.s.frameGen, ["Off", "Blend · 60", "Motion · 120"], 3)
         toggleRow("HDR", $store.s.hdr, 4)
-        toggleRow("Stats Overlay", $store.s.statsOverlay, 5)
+        toggleRow("Stream Log", Binding(get: { store.s.streamLogShown },
+                                        set: { store.s.streamLog = $0 }), 5)
         toggleRow("Input Delay Compensation", $store.s.inputDelayCompensation, 6)
         cycleRow("Aspect", Binding(get: { store.s.aspectName },
                                   set: { store.s.aspect = $0 }),
                  ["16:9", "Fill", "Stretch"], 7)
+        toggleRow("Jitter Buffer", Binding(get: { store.s.jitterBufferOn },
+                                           set: { store.s.jitterBuffer = $0 }), 8)
+        toggleRow("FEC", Binding(get: { store.s.fecOn },
+                                 set: { store.s.fec = $0 }), 9)
+        toggleRow("QoS Marking", Binding(get: { store.s.qosMarkingOn },
+                                         set: { store.s.qosMarking = $0 }), 10)
     }
 
     @ViewBuilder private var controllerRows: some View {
@@ -319,12 +326,18 @@ struct TabContent: View {
         case (.video, 3): navCycle({ store.s.frameGen }, { store.s.frameGen = $0 },
                                    ["Off", "Blend · 60", "Motion · 120"], dir)
         case (.video, 4): navToggle({ store.s.hdr }, { store.s.hdr = $0 }, intent)
-        case (.video, 5): navToggle({ store.s.statsOverlay },
-                                    { store.s.statsOverlay = $0 }, intent)
+        case (.video, 5): navToggle({ store.s.streamLogShown },
+                                    { store.s.streamLog = $0 }, intent)
         case (.video, 6): navToggle({ store.s.inputDelayCompensation },
                                     { store.s.inputDelayCompensation = $0 }, intent)
         case (.video, 7): navCycle({ store.s.aspectName }, { store.s.aspect = $0 },
                                    ["16:9", "Fill", "Stretch"], dir)
+        case (.video, 8): navToggle({ store.s.jitterBufferOn },
+                                    { store.s.jitterBuffer = $0 }, intent)
+        case (.video, 9): navToggle({ store.s.fecOn },
+                                    { store.s.fec = $0 }, intent)
+        case (.video, 10): navToggle({ store.s.qosMarkingOn },
+                                     { store.s.qosMarking = $0 }, intent)
         // Controller
         case (.controller, 0): navSlider({ store.s.vibrationStrength },
                                          { store.s.vibrationStrength = $0 }, intent)
@@ -585,13 +598,25 @@ struct TabContent: View {
             return ("HDR", ["High dynamic range from the PS5 stream.",
                             "Needs an HDR game and display to show a difference."], true)
         case (.video, 5):
-            return ("STATS OVERLAY",
-                    ["Shows bitrate, frame rate and delay over the stream.",
-                     "Hidden during play unless you turn this on."], true)
+            return ("STREAM LOG",
+                    ["Shows debug network lines over the stream video.",
+                     "Off by default. Turn it on only when debugging a bad connection."], true)
         case (.video, 6):
             return ("INPUT DELAY COMPENSATION",
                     ["Keeps buffers as small as possible so inputs feel instant.",
                      "On a weak connection this can cause stutter."], true)
+        case (.video, 8):
+            return ("JITTER BUFFER",
+                    ["Holds guest video briefly to absorb network jitter and reordering.",
+                     "On by default. Adds a little delay; turn off for lowest latency."], true)
+        case (.video, 9):
+            return ("FEC",
+                    ["Forward error correction: parity packets repair lost guest-video fragments.",
+                     "On by default. Costs a little extra upload bandwidth."], true)
+        case (.video, 10):
+            return ("QOS MARKING",
+                    ["Marks guest video and input packets DSCP EF so routers prioritize them.",
+                     "On by default. Some networks ignore or remark it — harmless either way."], true)
         case (.video, 7):
             return ("ASPECT",
                     ["16:9 is the real PS5 picture with black bars on wider screens.",
