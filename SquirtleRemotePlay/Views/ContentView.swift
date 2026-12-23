@@ -186,7 +186,7 @@ struct ContentView: View {
         let d = AppSettings()
         switch tab {
         case .video:
-            store.s.quality = d.quality; store.s.upscale = d.upscale
+            store.s.quality = d.quality; store.s.codec = d.codec; store.s.upscale = d.upscale
             store.s.frameGen = d.frameGen; store.s.hdr = d.hdr
             store.s.statsOverlay = d.statsOverlay
             store.s.inputDelayCompensation = d.inputDelayCompensation
