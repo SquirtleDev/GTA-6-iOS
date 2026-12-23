@@ -34,6 +34,9 @@ struct RelayMessage: Codable, Equatable {
     var lx: Int16? = nil; var ly: Int16? = nil
     var rx: Int16? = nil; var ry: Int16? = nil
     var l2: UInt8? = nil; var r2: UInt8? = nil
+    var tpx: Int16? = nil; var tpy: Int16? = nil  // touchpad finger
+    var tpa: Bool? = nil
+    var gid: String? = nil     // stable guest device id (ban list)
     var ts: Double = Date().timeIntervalSince1970
     var mid: String? = nil      // per-message id, dedupes broker race
     var cand: String? = nil     // media-candidates: encoded ICE-lite list
@@ -44,6 +47,10 @@ struct RelayMessage: Codable, Equatable {
 struct RelayGuest: Identifiable, Equatable {
     var id: String
     var name: String
+    /// Stable device id across launches (session id rotates);
+    /// ban list keys on this. Falls back to session id for
+    /// old builds that don't send it.
+    var deviceID: String = ""
     var requestedAt: Date = Date()
 }
 
