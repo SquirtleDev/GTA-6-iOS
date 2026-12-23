@@ -76,6 +76,21 @@
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Find and connect to your PlayStation on your network.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan a host join-code QR code.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save stream screenshots to Photos.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.squirtle.remoteplay.join</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>squirtle-remoteplay</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Voice chat with your guest or host.</string>
 	<key>UIApplicationSceneManifest</key>
