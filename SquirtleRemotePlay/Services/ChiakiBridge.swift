@@ -84,7 +84,7 @@ struct VideoProfile: Equatable {
     var width: Int; var height: Int; var fps: Int; var bitrateKbps: Int
     var codec: Int  // 0 H.264, 1 H.265, 2 H.265 HDR (ChiakiCodec)
 
-    init?(quality: String, isPS5: Bool, hdr: Bool, codecName: String = "H.264") {
+    init?(quality: String, isPS5: Bool, hdr: Bool, codecName: String = "H.265") {
         let table: [String: (Int, Int, Int, Int)] = [
             "1080p60": (1920, 1080, 60, 15000), "1080p30": (1920, 1080, 30, 10000),
             "720p60": (1280, 720, 60, 10000), "720p30": (1280, 720, 30, 6000),
