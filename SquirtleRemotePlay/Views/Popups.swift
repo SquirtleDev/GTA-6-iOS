@@ -77,6 +77,16 @@ struct PopupView: View {
                                 .font(s.f(15, .regular)).foregroundStyle(Theme.lavender).noWrap()
                         }.padding(.top, s.h(12))
                     }
+                    if kind == .pairing {
+                        Button { confirm() } label: {
+                            Text(busy ? "PAIRING…" : "PAIR  ✕")
+                                .font(s.hf(24)).foregroundStyle(.white)
+                                .frame(width: s.w(430), height: s.h(56))
+                                .background(Theme.pink.opacity(0.85))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, s.h(16))
+                    }
                     if !status.isEmpty {
                         HStack(spacing: s.w(12)) {
                             if busy { ProgressView().tint(Theme.pink) }
@@ -273,6 +283,10 @@ struct PopupView: View {
             MenuSounds.shared.play(.backCancel)
         }
         busy = false
+        if kind == .pairing && code.count == 8 && PairedHostStore.loadPSNAccountID() != nil {
+            status = "PSN signed in ✓ — pairing with your PS5…"
+            confirm()
+        }
     }
 
     private func confirm() {
@@ -283,6 +297,9 @@ struct PopupView: View {
                 fail("CODE TOO SHORT", "Enter all 8 digits from PS5 Settings › System › Remote Play › Link Device.")
                 codeFocused = true; return
             }
+            codeFocused = false; psnFocused = false
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                            to: nil, from: nil, for: nil)
             MenuSounds.shared.play(.popupYes)
             busy = true; status = "Searching for your PS5…"
             let pin = code
