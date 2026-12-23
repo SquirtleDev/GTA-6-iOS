@@ -29,6 +29,11 @@ struct StreamView: View {
     @State private var lastLogAppendAt = Date.distantPast
     @State private var statsText = ""
     @State private var reconnectAttempts = 0
+    @StateObject private var pip = PictureInPictureManager()
+    @State private var macro = MacroRunner()
+    @State private var macroState = ControllerState.idle
+    @State private var shotStatus = ""
+    @Environment(\.scenePhase) private var scenePhase
     @State private var manualStop = false
 
     private var xbox: Bool { store.s.controlType == .xbox }
@@ -89,10 +94,30 @@ struct StreamView: View {
                                 .padding(.horizontal, s.w(12)).frame(height: s.h(30))
                                 .background(Capsule().fill(Color.black.opacity(0.55)))
                         }.buttonStyle(.plain)
+                        if connected {
+                            topPill("📷", s) { screenshot() }
+                            if store.s.pictureInPictureOn {
+                                topPill(pip.isActive ? "PiP ■" : "PiP", s) {
+                                    configurePiP(); pip.toggle()
+                                }
+                            }
+                            if store.s.macroOn {
+                                topPill("MACRO", s) {
+                                    macro.run(preset: store.s.macroPresetName)
+                                }
+                            }
+                        }
                     }
                     if connected, store.s.statsOverlay, !statsText.isEmpty {
                         Text(statsText).font(s.f(14, .semibold))
                             .foregroundStyle(.white).noWrap()
+                            .padding(.horizontal, s.w(12)).frame(height: s.h(26))
+                            .background(Capsule().fill(Color.black.opacity(0.55)))
+                            .allowsHitTesting(false)
+                    }
+                    if connected, !shotStatus.isEmpty {
+                        Text(shotStatus).font(s.f(14, .semibold))
+                            .foregroundStyle(Theme.pink).noWrap()
                             .padding(.horizontal, s.w(12)).frame(height: s.h(26))
                             .background(Capsule().fill(Color.black.opacity(0.55)))
                             .allowsHitTesting(false)
@@ -155,7 +180,18 @@ struct StreamView: View {
                 send()
             }
         }
-        .onDisappear { stop() }
+        .onAppear {
+            macro.onState = { state in macroState = state; send() }
+            pip.onLog = { message in logs.append(message) }
+            configurePiP()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Auto PiP when leaving the app mid-stream.
+            if phase == .background, connected, store.s.pictureInPictureOn {
+                configurePiP(); pip.start()
+            }
+        }
+        .onDisappear { pip.stop(); macro.stop(); stop() }
     }
 
     /// Guest request while already streaming: approve/deny without
@@ -175,6 +211,11 @@ struct StreamView: View {
                     .background(Rectangle().fill(Color.black.opacity(0.6)))
                     .overlay(Rectangle().stroke(Color.white.opacity(0.7), lineWidth: 1))
             }.buttonStyle(.plain)
+            Button { MenuSounds.shared.play(.backCancel); relay.ban(guest) } label: {
+                Text("BAN").font(s.hf(17)).foregroundStyle(.white).noWrap()
+                    .padding(.horizontal, s.w(16)).frame(height: s.h(34))
+                    .background(Rectangle().fill(Color.red.opacity(0.75)))
+            }.buttonStyle(.plain)
         }
         .padding(s.w(14)).background(Color.black.opacity(0.85))
         .overlay(Rectangle().stroke(Theme.pink, lineWidth: 2))
@@ -182,6 +223,36 @@ struct StreamView: View {
         .padding(.top, s.h(64))
     }
 
+    private func topPill(_ label: String, _ s: S,
+                         action: @escaping () -> Void) -> some View {
+        Button { touchActivity(); action() } label: {
+            Text(label).font(s.hf(16)).foregroundStyle(.white).noWrap()
+                .padding(.horizontal, s.w(12)).frame(height: s.h(30))
+                .background(Capsule().fill(Color.black.opacity(0.55)))
+                .overlay(Capsule().stroke(Color.white.opacity(0.7), lineWidth: 1))
+        }.buttonStyle(.plain)
+    }
+    private func configurePiP() {
+        if let bridge = sharedChiakiBridge as? NativeChiakiBridge {
+            pip.configure(decoder: bridge.decoder)
+        }
+    }
+    private func screenshot() {
+        guard let bridge = sharedChiakiBridge as? NativeChiakiBridge else {
+            shotStatus = "No stream to screenshot"; return
+        }
+        shotStatus = "Capturing…"
+        bridge.decoder.captureScreenshot(
+            requestIDR: { sharedChiakiBridge.requestIDR() }) { image in
+            guard let image else {
+                shotStatus = "Screenshot failed — no frame yet"; return
+            }
+            VideoSampleDecoder.saveToPhotos(image) { _, message in
+                shotStatus = message
+                logs.append(message)
+            }
+        }
+    }
     private func stop() {
         manualStop = true
         sharedChiakiBridge.setTouchState(.idle)
@@ -293,7 +364,9 @@ struct StreamView: View {
     // buttons offset 54, 112pt sticks, trigger pills at top 108,
     // PS button center-bottom 0.78, buttonSize/7 scale,
     // buttonOpacity/10 opacity, PS/Xbox labels from control type.
-    private func send() { sharedChiakiBridge.setTouchState(touch) }
+    private func send() {
+        sharedChiakiBridge.setTouchState(touch.merged(with: macroState))
+    }
 
     private func isPressed(_ bit: ChiakiButton) -> Bool { pressed.contains(bit.rawValue) }
 
@@ -456,6 +529,9 @@ enum TouchControl: Equatable {
     case button(UInt32, pill: String?)       // ChiakiButton raw value
     case trigger(left: Bool, label: String)  // L2/R2 analog pills
     case stick(left: Bool, label: String)
+    /// Empty-area drag = DualSense touchpad finger. Only when
+    /// Touchpad Swipe setting is ON (off by default).
+    case touchpadSwipe
 }
 
 struct TouchTrackerView: UIViewRepresentable {
@@ -603,6 +679,14 @@ final class TouchTrackerUIView: UIView {
             case .trigger(let left, let label):
                 if left { state.l2 = 255 } else { state.r2 = 255 }
                 pills.insert(label)
+            case .touchpadSwipe:
+                // Screen position -> touchpad coords, normalized
+                // -1000...1000 (native maps to 1920x1080).
+                state.touchpadActive = true
+                let nx = bounds.width > 0 ? a.current.x / bounds.width * 2 - 1 : 0
+                let ny = bounds.height > 0 ? a.current.y / bounds.height * 2 - 1 : 0
+                state.touchpadX = Int16(clamping: Int(max(-1, min(1, nx)) * 1000))
+                state.touchpadY = Int16(clamping: Int(max(-1, min(1, ny)) * 1000))
             case .stick(let left, let label):
                 sticks.insert(label)
                 let centers = TouchLayout.centers(settings: config.settings,
@@ -649,7 +733,10 @@ final class TouchTrackerUIView: UIView {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         for t in touches {
             let p = t.location(in: self)
-            guard let control = hit(p) else { continue }
+            // No control hit + Touchpad Swipe on = touchpad finger.
+            let control = hit(p) ?? (config.settings.touchpadSwipeOn
+                                     ? TouchControl.touchpadSwipe : nil)
+            guard let control else { continue }
             assignments[ObjectIdentifier(t)] = Assignment(
                 control: control, start: Date(), startPoint: p, current: p)
             if case .stick = control {} else { haptics.impactOccurred() }
@@ -674,8 +761,9 @@ final class TouchTrackerUIView: UIView {
             a.maxDisplacement = max(a.maxDisplacement,
                 hypot(a.current.x - a.startPoint.x, a.current.y - a.startPoint.y))
             // Sliding across buttons/triggers switches the held control;
-            // sticks stay captured until the finger lifts.
-            if case .stick = a.control {} else if let control = hit(a.current),
+            // sticks + touchpad swipe stay captured until lift.
+            if case .stick = a.control {} else if case .touchpadSwipe = a.control {}
+            else if let control = hit(a.current),
                       control != a.control {
                 if case .stick = control {} else {
                     a.control = control
@@ -698,6 +786,18 @@ final class TouchTrackerUIView: UIView {
         for t in touches {
             let id = ObjectIdentifier(t)
             guard let a = assignments.removeValue(forKey: id) else { continue }
+            // Quick empty-area tap (swipe mode) = touchpad click.
+            if !cancelled, case .touchpadSwipe = a.control,
+               Date().timeIntervalSince(a.start) < 0.3, a.maxDisplacement < 6 {
+                let bit = ChiakiButton.touchpad.rawValue
+                pulseBits.insert(bit)
+                haptics.impactOccurred()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                    guard let self, self.alive else { return }
+                    self.pulseBits.remove(bit)
+                    self.recompute()
+                }
+            }
             // Quick stick tap with no drag = stick click (L3/R3).
             if !cancelled, case .stick(let left, _) = a.control,
                Date().timeIntervalSince(a.start) < 0.3, a.maxDisplacement < 6 {
