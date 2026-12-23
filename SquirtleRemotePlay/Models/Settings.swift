@@ -8,10 +8,15 @@ enum GuestPermission: String, Codable, CaseIterable { case view = "View", contro
 struct AppSettings: Codable, Equatable {
     // Video
     var quality = "1080p60"
-    /// Real enhancement (FrameEnhancer). Remembered defaults:
-    /// upscale Sharp, framegen Off, target 120, motion vectors
-    /// Off, auto-disable if slow On.
-    var upscale = "Sharp"; var frameGen = "Off"
+    /// Real enhancement (FrameEnhancer). Defaults:
+    /// upscale MetalFX (best iOS upscaler, user-set 2026-12-23),
+    /// framegen Off, target 120, motion vectors Off,
+    /// auto-disable if slow On.
+    var upscale = "MetalFX"; var frameGen = "Off"
+    /// One-time migration marker: saves from before MetalFX became
+    /// the default carry upscale="Sharp" (the old default); flip
+    /// those to MetalFX once, then respect whatever the user picks.
+    var upscaleMetalFXDefault: Bool? = nil
     var frameGenTarget: Int? = nil
     var frameGenTargetValue: Int { frameGenTarget ?? 120 }
     var motionVectors: Bool? = nil
@@ -101,6 +106,10 @@ enum PreviewSeed {
             // "Motion · 120"; remembered default is Off.
             if v.frameGenTarget == nil && v.frameGen != "Off" {
                 v.frameGen = "Off"; v.frameGenTarget = 120
+            }
+            if v.upscaleMetalFXDefault == nil {
+                if v.upscale == "Sharp" { v.upscale = "MetalFX" }
+                v.upscaleMetalFXDefault = true
             }
             s = v
         }
