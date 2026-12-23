@@ -1,4 +1,5 @@
 import SwiftUI
+import Network
 
 /// Left settings list + right description panel, 1:1 with the approved
 /// previews: section title, title-case rows (never uppercase — that was
@@ -8,6 +9,7 @@ import SwiftUI
 struct TabContent: View {
     @EnvironmentObject var store: SettingsStore
     @ObservedObject var relay = RelayService.shared
+    @ObservedObject var network = NetworkStatus.shared
     let tab: Tab
     let s: S
     @Binding var selected: Int
@@ -36,7 +38,7 @@ struct TabContent: View {
                         .font(s.f(17)).foregroundStyle(Theme.lavender).noWrap()
                         .padding(.top, s.h(22)).padding(.leading, s.w(12))
                 }
-                if tab == .guest && seed { queueWatch }
+                if tab == .guest && (seed || relay.isQueued) { queueWatch }
             }
             descPanel.frame(width: s.w(519), alignment: .leading)
                 .padding(.leading, s.w(98)).padding(.top, s.h(80))
@@ -65,10 +67,10 @@ struct TabContent: View {
     }
     private var rowCount: Int {
         switch tab {
-        case .guest: return 8
-        case .video: return 14
+        case .guest: return 9
+        case .video: return 15
         case .controller: return 7
-        case .audio: return 5
+        case .audio: return 6
         case .controls: return 9
         case .host: return 15
         }
@@ -99,17 +101,20 @@ struct TabContent: View {
                       : (UserDefaults.standard.string(forKey: "guestJoinCode") ?? "Enter Code"),
                       s: s, dark: selected == 0)
         } action: { popup = .joinCode }
+        Row(label: "Display Name", index: 1, selected: $selected, s: s, height: rowH) {
+            CycleText(text: store.s.displayNameValue, s: s, dark: selected == 1)
+        } action: { popup = .displayName }
         infoRow("Host", seed ? "Squirtle's PS5"
-                : (relay.guestState == .active ? "Connected" : "—"), 1)
+                : (relay.guestState == .active || relay.isQueued ? "Connected" : "—"), 2)
         infoRow("Connection", seed ? "84 ms"
-                : (relay.guestLatencyMs.map { "\($0) ms" } ?? "Not Connected"), 2)
-        infoRow("Request Status", seed ? "Waiting" : relay.guestStatusText, 3)
-        infoRow("Permission", store.s.guestPermission.rawValue, 4)
-        toggleRow("Reconnect Auto-Resume", $store.s.reconnectAutoResume, 5)
-        wifiRow(6)
-        Row(label: "Join Host", index: 7, selected: $selected, s: s, height: rowH) {
+                : (relay.guestLatencyMs.map { "\($0) ms" } ?? "Not Connected"), 3)
+        infoRow("Request Status", seed ? "Waiting" : relay.guestStatusText, 4)
+        infoRow("Permission", relay.guestPermissionGranted.rawValue, 5)
+        toggleRow("Reconnect Auto-Resume", $store.s.reconnectAutoResume, 6)
+        wifiRow(7)
+        Row(label: "Join Host", index: 8, selected: $selected, s: s, height: rowH) {
             CycleText(text: relay.guestState == .idle ? "Send Request" : "Leave",
-                      s: s, dark: selected == 7)
+                      s: s, dark: selected == 8)
         } action: {
             if relay.guestState == .idle {
                 if let code = UserDefaults.standard.string(forKey: "guestJoinCode"),
@@ -146,6 +151,7 @@ struct TabContent: View {
                                             set: { store.s.motionVectors = $0 }), 12)
         toggleRow("Auto-Disable If Slow", Binding(get: { store.s.autoDisableSlowOn },
                                                   set: { store.s.autoDisableSlow = $0 }), 13)
+        toggleRow("Stats Overlay", $store.s.statsOverlay, 14)
     }
 
     @ViewBuilder private var controllerRows: some View {
@@ -161,9 +167,12 @@ struct TabContent: View {
     @ViewBuilder private var audioRows: some View {
         toggleRow("Voice Chat", $store.s.voiceChat, 0)
         sliderRow("Game Volume", $store.s.gameVolume, 1)
-        toggleRow("Microphone", $store.micEnabled, 2)
-        sliderRow("Mic Volume", $store.s.micVolume, 3)
-        sliderRow("Menu Sound Volume", $store.s.menuSoundVolume, 4)
+        cycleRow("Microphone", $store.s.microphone,
+                 VoiceChat.availableInputNames, 2)
+        toggleRow("Mic Mute", Binding(get: { !store.micEnabled },
+                                      set: { store.micEnabled = !$0 }), 3)
+        sliderRow("Mic Volume", $store.s.micVolume, 4)
+        sliderRow("Menu Sound Volume", $store.s.menuSoundVolume, 5)
     }
 
     @ViewBuilder private var controlsRows: some View {
@@ -227,7 +236,7 @@ struct TabContent: View {
         Row(label: "WiFi", index: i, selected: $selected, s: s, height: rowH) {
             HStack(spacing: s.w(10)) {
                 WifiIcon(s: s, dark: selected == i)
-                Text("Strong").font(s.f(19))
+                Text(network.label).font(s.f(19))
                     .foregroundStyle(selected == i ? Theme.darkText : Theme.lavender).noWrap()
             }
         }
@@ -314,9 +323,10 @@ struct TabContent: View {
         switch (tab, row) {
         // Guest
         case (.guest, 0): if intent == .cross { MenuSounds.shared.play(.select); popup = .joinCode }
-        case (.guest, 5): navToggle({ store.s.reconnectAutoResume },
+        case (.guest, 1): if intent == .cross { MenuSounds.shared.play(.select); popup = .displayName }
+        case (.guest, 6): navToggle({ store.s.reconnectAutoResume },
                                     { store.s.reconnectAutoResume = $0 }, intent)
-        case (.guest, 7):
+        case (.guest, 8):
             if intent == .cross {
                 MenuSounds.shared.play(.select)
                 if relay.guestState == .idle {
@@ -353,6 +363,8 @@ struct TabContent: View {
                                      { store.s.motionVectors = $0 }, intent)
         case (.video, 13): navToggle({ store.s.autoDisableSlowOn },
                                      { store.s.autoDisableSlow = $0 }, intent)
+        case (.video, 14): navToggle({ store.s.statsOverlay },
+                                     { store.s.statsOverlay = $0 }, intent)
         // Controller
         case (.controller, 0): navSlider({ store.s.vibrationStrength },
                                          { store.s.vibrationStrength = $0 }, intent)
@@ -368,9 +380,13 @@ struct TabContent: View {
         // Audio
         case (.audio, 0): navToggle({ store.s.voiceChat }, { store.s.voiceChat = $0 }, intent)
         case (.audio, 1): navSlider({ store.s.gameVolume }, { store.s.gameVolume = $0 }, intent)
-        case (.audio, 2): navToggle({ store.micEnabled }, { store.micEnabled = $0 }, intent)
-        case (.audio, 3): navSlider({ store.s.micVolume }, { store.s.micVolume = $0 }, intent)
-        case (.audio, 4): navSlider({ store.s.menuSoundVolume },
+        case (.audio, 2): navCycle({ store.s.microphone },
+                                   { store.s.microphone = $0 },
+                                   VoiceChat.availableInputNames, dir)
+        case (.audio, 3): navToggle({ !store.micEnabled },
+                                    { store.micEnabled = !$0 }, intent)
+        case (.audio, 4): navSlider({ store.s.micVolume }, { store.s.micVolume = $0 }, intent)
+        case (.audio, 5): navSlider({ store.s.menuSoundVolume },
                                     { store.s.menuSoundVolume = $0 }, intent)
         // Controls
         case (.controls, 0): if intent == .cross { MenuSounds.shared.play(.select); showTouchEditor = true }
@@ -470,7 +486,8 @@ struct TabContent: View {
                 .onTapGesture { showWatch = true }
                 VStack(alignment: .leading, spacing: s.h(6)) {
                     Text("QUEUE POSITION").font(s.hf(16)).foregroundStyle(Theme.lavender).noWrap()
-                    Text("2 OF 3").font(s.hf(30)).foregroundStyle(.white).noWrap()
+                    Text(seed ? "2 OF 3" : queuePositionText)
+                        .font(s.hf(30)).foregroundStyle(.white).noWrap()
                     Text("Watching while you wait.\nNo controls until\nit's your turn.")
                         .font(s.f(16)).foregroundStyle(Theme.lavender)
                         .fixedSize(horizontal: false, vertical: true)
@@ -481,6 +498,11 @@ struct TabContent: View {
                 }
             }
         }.padding(.top, s.h(14))
+    }
+
+    private var queuePositionText: String {
+        if case .queued(let pos) = relay.guestState { return "#\(pos) IN QUEUE" }
+        return "—"
     }
 
     @ViewBuilder private var descPanel: some View {
@@ -555,11 +577,20 @@ struct TabContent: View {
                         FooterPrompt(label: "KICK", symbol: "△", s: s) { relay.kick(id: a.id) }
                     }
                 }
-                if !relay.queue.waiting.isEmpty {
-                    Text("Queue: " + relay.queue.waiting.map(\.name).joined(separator: ", "))
-                        .font(s.f(17)).foregroundStyle(Theme.lavender).noWrap()
+                ForEach(Array(relay.queue.waiting.enumerated()), id: \.element.id) { i, g in
+                    HStack(spacing: s.w(24)) {
+                        Text("Queue #\(i + 1): \(g.name) (watching)")
+                            .font(s.f(17)).foregroundStyle(Theme.lavender).noWrap()
+                        FooterPrompt(label: "KICK", symbol: "△", s: s) { relay.kick(id: g.id) }
+                    }
                 }
-                Text("Guest input drives your PS5 while you stream. Video relay is next phase.")
+                if relay.queue.active == nil, !relay.queue.waiting.isEmpty,
+                   !store.s.autoNextGuest {
+                    FooterPrompt(label: "NEXT GUEST", symbol: "✕", s: s) {
+                        relay.promoteNextGuest()
+                    }
+                }
+                Text("Guest input drives your PS5 while you stream. Queued guests watch view-only.")
                     .font(s.f(16)).foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -610,8 +641,12 @@ struct TabContent: View {
                     ["Real interpolation between decoded frames toward the target rate. Helps most on 30fps streams; adds about half a frame of delay.",
                      "Your panel caps it (iPhone 14 = 60Hz). Optical Flow · 120 = default, always movement-warped; Motion + Motion Vectors toggle does the same."], true)
         case (.video, 4):
-            return ("HDR", ["High dynamic range from the PS5 stream.",
-                            "Needs an HDR game and display to show a difference."], true)
+            return ("HDR", ["Real HDR: requests the PS5 H.265 HDR stream (BT.2020/PQ), tonemapped correctly on this screen.",
+                            "Off by default — it switches the codec to H.265. Needs an HDR game to show a difference."], true)
+        case (.video, 14):
+            return ("STATS OVERLAY",
+                    ["Live fps, bitrate and dropped frames over the stream (host and guest).",
+                     "Off by default. Turn it on to check connection quality."], true)
         case (.video, 5):
             return ("STREAM LOG",
                     ["Shows debug network lines over the stream video.",
@@ -671,12 +706,15 @@ struct TabContent: View {
             return ("GAME VOLUME", ["Volume of the PS5 game audio on this device.",
                                     "Does not change the volume on the host's TV."], false)
         case (.audio, 2):
-            return ("MICROPHONE", ["Your iPhone microphone for voice chat.",
+            return ("MICROPHONE", ["Which microphone voice chat uses — iPhone or a connected headset.",
                                    "Turn Voice Chat on to be heard."], false)
         case (.audio, 3):
+            return ("MIC MUTE", ["Mutes your microphone. You still hear the other player.",
+                                 "Voice Chat must be on for either direction."], false)
+        case (.audio, 4):
             return ("MIC VOLUME", ["How loud your voice is to the other player.",
                                    "Raise it if they can barely hear you."], false)
-        case (.audio, 4):
+        case (.audio, 5):
             return ("MENU SOUND VOLUME", ["Volume of the menu clicks and tab sounds.",
                                           "Set to 0 to silence the menus."], false)
         case (.controls, 8):
@@ -761,5 +799,26 @@ struct WifiIcon: View {
             Circle().fill(dark ? Theme.darkText : Color.white)
                 .frame(width: s.h(4), height: s.h(4)).offset(y: s.h(6))
         }.frame(width: s.w(30), height: s.h(20))
+    }
+}
+
+
+/// Real connection type for the WiFi row (iOS exposes no signal
+/// strength; "Strong" was fake). NWPathMonitor, main-queue.
+final class NetworkStatus: ObservableObject {
+    static let shared = NetworkStatus()
+    @Published var label = "—"
+    private let monitor = NWPathMonitor()
+    private init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            let text: String
+            if path.status != .satisfied { text = "Offline" }
+            else if path.usesInterfaceType(.wifi) { text = "Wi-Fi" }
+            else if path.usesInterfaceType(.cellular) { text = "Cellular" }
+            else if path.usesInterfaceType(.wiredEthernet) { text = "Ethernet" }
+            else { text = "Online" }
+            DispatchQueue.main.async { self?.label = text }
+        }
+        monitor.start(queue: DispatchQueue(label: "netstatus"))
     }
 }
