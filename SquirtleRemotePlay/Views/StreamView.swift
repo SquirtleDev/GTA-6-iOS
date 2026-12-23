@@ -22,6 +22,7 @@ struct StreamView: View {
     @State private var pressed: Set<UInt32> = []
     @State private var pressedPills: Set<String> = []
     @State private var activeSticks: Set<String> = []
+    @State private var testBuzzSent = false
     @State private var loginPIN = ""
     @State private var needsPIN = false
     @State private var logs: [String] = []
@@ -190,8 +191,11 @@ struct StreamView: View {
                     connected = true; status = "Connected"
                     // Prove the vibration path immediately; game rumble
                     // events are logged below as they arrive.
-                    sharedChiakiBridge.testRumble()
-                    logs.append("connected — test vibration sent")
+                    if !testBuzzSent {
+                        testBuzzSent = true
+                        sharedChiakiBridge.testRumble()
+                        logs.append("connected — test vibration sent (strength \(Int(store.s.vibrationStrength))/10)")
+                    }
                 case .disconnected(let r):
                     if connected || !r.isEmpty {
                         connected = false; failed = true
@@ -218,9 +222,19 @@ struct StreamView: View {
         do {
             try await sharedChiakiBridge.startStream(
                 console: console, quality: store.s.quality, hdr: store.s.hdr, codec: store.s.codecName)
-            // connected flips on .connected event; video may arrive first
+            // connected flips on .connected event; video may arrive first.
+            // The fallback path must ALSO send the test buzz — if the
+            // native connected event never lands, this is the only
+            // connect signal, and skipping it meant no buzz at all.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                if !failed { connected = true }
+                if !failed {
+                    connected = true
+                    if !testBuzzSent {
+                        testBuzzSent = true
+                        sharedChiakiBridge.testRumble()
+                        logs.append("connected (fallback) — test vibration sent (strength \(Int(store.s.vibrationStrength))/10)")
+                    }
+                }
             }
         } catch {
             failed = true
