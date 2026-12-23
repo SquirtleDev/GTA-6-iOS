@@ -62,6 +62,12 @@ struct EnhanceConfig: Equatable {
         if let v = obj["autoDisableSlow"] as? NSNumber { c.autoDisableSlow = v.boolValue }
         return c
     }
+    static func inputDelayCompensation() -> Bool {
+        guard let d = UserDefaults.standard.data(forKey: "squirtleRemotePlay.settings.v1"),
+              let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+              let v = obj["inputDelayCompensation"] as? NSNumber else { return true }
+        return v.boolValue
+    }
 }
 
 final class FrameEnhancer: NSObject {
@@ -106,6 +112,10 @@ final class FrameEnhancer: NSObject {
         guard let device else { return }
         metalLayer.device = device
         metalLayer.pixelFormat = .bgra8Unorm
+        // Shader outputs sRGB values. With colorspace unset the
+        // drawable is treated as Display P3 on wide-gamut panels,
+        // reinterpreting sRGB as P3 = oversaturated green tint.
+        metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         metalLayer.framebufferOnly = true
         queue = device.makeCommandQueue()
         CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &textureCache)
@@ -242,7 +252,8 @@ final class FrameEnhancer: NSObject {
                        prevY: prevY, prevUV: prevUV, curY: curY, curUV: curUV,
                        alpha: alpha, mode: 0, mvOn: mvOn,
                        videoW: videoW, videoH: videoH, drawW: videoW, drawH: videoH,
-                       aspectMode: 2 /* stretch into input */)
+                       aspectMode: 2 /* stretch into input */,
+                       color: colorParams(cur.buffer))
             fx.colorTexture = input
             fx.outputTexture = output
             fx.inputContentWidth = videoW
@@ -258,7 +269,7 @@ final class FrameEnhancer: NSObject {
                    alpha: alpha, mode: mode, mvOn: mvOn,
                    videoW: videoW, videoH: videoH, drawW: drawW, drawH: drawH,
                    aspectMode: aspect == "Fill" ? 1 : aspect == "Stretch" ? 2 : 0,
-                   scaled: scaled)
+                   scaled: scaled, color: colorParams(cur.buffer))
         cb.present(drawable)
         cb.addCompletedHandler { [weak self] done in
             guard let self else { return }
@@ -357,13 +368,32 @@ final class FrameEnhancer: NSObject {
         enc.endEncoding()
     }
 
+    /// Matrix/range/transfer from the decoded buffer's own
+    /// attachments (VT propagates SPS VUI / format extensions).
+    /// Hardcoding BT.709 limited for a 601/2020/full-range stream
+    /// shifts colors green/magenta — read what the stream says.
+    private func colorParams(_ buffer: CVPixelBuffer) -> SIMD4<Float> {
+        var matrix: Float = 1  // 0=601 1=709 2=2020
+        var pq: Float = 0
+        if let m = CVBufferCopyAttachment(buffer, kCVImageBufferYCbCrMatrixKey, nil) as? String {
+            if m.contains("601") { matrix = 0 }
+            else if m.contains("2020") { matrix = 2 }
+        }
+        if let t = CVBufferCopyAttachment(buffer, kCVImageBufferTransferFunctionKey, nil) as? String,
+           t.contains("2084") || t.contains("PQ") { pq = 1; matrix = 2 }
+        let full: Float = CVPixelBufferGetPixelFormatType(buffer)
+            == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ? 1 : 0
+        return SIMD4<Float>(matrix, full, pq, 0)
+    }
+
     private func encodeQuad(_ cb: MTLCommandBuffer, pipeline: MTLRenderPipelineState,
                             target: MTLTexture,
                             prevY: MTLTexture, prevUV: MTLTexture,
                             curY: MTLTexture, curUV: MTLTexture,
                             alpha: Float, mode: Float, mvOn: Bool,
                             videoW: Int, videoH: Int, drawW: Int, drawH: Int,
-                            aspectMode: Float, scaled: MTLTexture? = nil) {
+                            aspectMode: Float, scaled: MTLTexture? = nil,
+                       color: SIMD4<Float> = SIMD4<Float>(1, 0, 0, 0)) {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .clear
@@ -381,6 +411,8 @@ final class FrameEnhancer: NSObject {
         var sizes = SIMD4<Float>(Float(videoW), Float(videoH), Float(drawW), Float(drawH))
         enc.setFragmentBytes(&params, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
         enc.setFragmentBytes(&sizes, length: MemoryLayout<SIMD4<Float>>.size, index: 1)
+        var color = color
+        enc.setFragmentBytes(&color, length: MemoryLayout<SIMD4<Float>>.size, index: 2)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         enc.endEncoding()
     }
@@ -410,24 +442,48 @@ final class FrameEnhancer: NSObject {
         VOut o; o.pos = float4(p * 2.0 - 1.0, 0, 1);
         o.uv = float2(p.x, 1.0 - p.y); return o;
     }
-    static float3 yuv2rgb(float y, float2 uv) {
-        float yy = (y - 16.0/255.0) * 1.164;
+    // color: x matrix (0=601,1=709,2=2020), y full-range, z PQ.
+    static float3 yuv2rgb(float y, float2 uv, float4 color) {
+        float yy = color.y > 0.5 ? y : (y - 16.0/255.0) * 1.164;
         float u = uv.x - 0.5, v = uv.y - 0.5;
-        return float3(yy + 1.793 * v,
-                      yy - 0.213 * u - 0.533 * v,
-                      yy + 2.115 * u);
+        float3 c;
+        if (color.x < 0.5) {          // BT.601
+            c = float3(yy + 1.596 * v, yy - 0.391 * u - 0.813 * v,
+                       yy + 2.018 * u);
+        } else if (color.x > 1.5) {   // BT.2020
+            c = float3(yy + 1.680 * v, yy - 0.187 * u - 0.650 * v,
+                       yy + 2.142 * u);
+        } else {                      // BT.709
+            c = float3(yy + 1.793 * v, yy - 0.213 * u - 0.533 * v,
+                       yy + 2.115 * u);
+        }
+        if (color.z > 0.5) {
+            // HDR PQ -> SDR: PQ EOTF, 2020->709 gamut (linear),
+            // Reinhard tonemap at 1000 nits, sRGB gamma.
+            float3 e = clamp(c, 0.0, 1.0);
+            float3 lin = pow(max(pow(e, 1.0/0.1593) - 0.8359, 0.0) /
+                             (18.8516 - 18.6875 * pow(e, 1.0/0.1593)),
+                             1.0/0.2523) * 100.0; // 10000-nit units
+            float3 g = float3(
+                dot(lin, float3( 1.6605, -0.5876, -0.0728)),
+                dot(lin, float3(-0.1246,  1.1329, -0.0083)),
+                dot(lin, float3(-0.0182, -0.1006,  1.1187)));
+            float3 tm = g / (g + 0.10);  // ~1000-nit roll-off
+            c = pow(clamp(tm, 0.0, 1.0), float3(1.0/2.2));
+        }
+        return c;
     }
     // Interpolated color at uv: blend, or MV-warped blend.
     static float3 frameColor(float2 uv, float alpha, bool mvOn,
         texture2d<float> pY, texture2d<float> pUV,
         texture2d<float> cY, texture2d<float> cUV,
-        texture2d<float> motion, sampler s) {
+        texture2d<float> motion, sampler s, float4 color) {
         float2 mv = mvOn ? motion.sample(s, uv).rg : float2(0);
         float2 puv = clamp(uv - mv * alpha, 0.001, 0.999);
         float2 cuv = clamp(uv + mv * (1.0 - alpha), 0.001, 0.999);
-        float3 pc = yuv2rgb(pY.sample(s, puv).r, pUV.sample(s, puv).rg);
-        if (alpha >= 0.999) return yuv2rgb(cY.sample(s, uv).r, cUV.sample(s, uv).rg);
-        float3 cc = yuv2rgb(cY.sample(s, cuv).r, cUV.sample(s, cuv).rg);
+        float3 pc = yuv2rgb(pY.sample(s, puv).r, pUV.sample(s, puv).rg, color);
+        if (alpha >= 0.999) return yuv2rgb(cY.sample(s, uv).r, cUV.sample(s, uv).rg, color);
+        float3 cc = yuv2rgb(cY.sample(s, cuv).r, cUV.sample(s, cuv).rg, color);
         return mix(pc, cc, alpha);
     }
     fragment float4 enh_fragment(VOut in [[stage_in]],
@@ -435,7 +491,8 @@ final class FrameEnhancer: NSObject {
         texture2d<float> cY [[texture(2)]], texture2d<float> cUV [[texture(3)]],
         texture2d<float> motion [[texture(4)]], texture2d<float> scaled [[texture(5)]],
         constant float4 &params [[buffer(0)]],
-        constant float4 &sizes [[buffer(1)]]) {
+        constant float4 &sizes [[buffer(1)]],
+        constant float4 &color [[buffer(2)]]) {
         constexpr sampler s(filter::linear, address::clamp_to_edge);
         float alpha = params.x, mode = params.y;
         bool mvOn = params.z > 0.5;
@@ -464,15 +521,15 @@ final class FrameEnhancer: NSObject {
             c = clamp(c + (c * 4.0 - n - so - w - e) * 0.22, 0.0, 1.0);
         } else if (mode > 0.5) {
             // CAS-style adaptive sharpen (mode 1 Sharp, 2 FSR-style fallback)
-            float3 c0 = frameColor(uv, alpha, mvOn, pY, pUV, cY, cUV, motion, s);
-            float3 a = frameColor(uv + float2(-texel.x, -texel.y), alpha, mvOn, pY, pUV, cY, cUV, motion, s);
-            float3 b = frameColor(uv + float2(0, -texel.y), alpha, mvOn, pY, pUV, cY, cUV, motion, s);
-            float3 d = frameColor(uv + float2(texel.x, -texel.y), alpha, mvOn, pY, pUV, cY, cUV, motion, s);
-            float3 e = frameColor(uv + float2(-texel.x, 0), alpha, mvOn, pY, pUV, cY, cUV, motion, s);
-            float3 f = frameColor(uv + float2(texel.x, 0), alpha, mvOn, pY, pUV, cY, cUV, motion, s);
-            float3 g = frameColor(uv + float2(-texel.x, texel.y), alpha, mvOn, pY, pUV, cY, cUV, motion, s);
-            float3 h = frameColor(uv + float2(0, texel.y), alpha, mvOn, pY, pUV, cY, cUV, motion, s);
-            float3 i = frameColor(uv + float2(texel.x, texel.y), alpha, mvOn, pY, pUV, cY, cUV, motion, s);
+            float3 c0 = frameColor(uv, alpha, mvOn, pY, pUV, cY, cUV, motion, s, color);
+            float3 a = frameColor(uv + float2(-texel.x, -texel.y), alpha, mvOn, pY, pUV, cY, cUV, motion, s, color);
+            float3 b = frameColor(uv + float2(0, -texel.y), alpha, mvOn, pY, pUV, cY, cUV, motion, s, color);
+            float3 d = frameColor(uv + float2(texel.x, -texel.y), alpha, mvOn, pY, pUV, cY, cUV, motion, s, color);
+            float3 e = frameColor(uv + float2(-texel.x, 0), alpha, mvOn, pY, pUV, cY, cUV, motion, s, color);
+            float3 f = frameColor(uv + float2(texel.x, 0), alpha, mvOn, pY, pUV, cY, cUV, motion, s, color);
+            float3 g = frameColor(uv + float2(-texel.x, texel.y), alpha, mvOn, pY, pUV, cY, cUV, motion, s, color);
+            float3 h = frameColor(uv + float2(0, texel.y), alpha, mvOn, pY, pUV, cY, cUV, motion, s, color);
+            float3 i = frameColor(uv + float2(texel.x, texel.y), alpha, mvOn, pY, pUV, cY, cUV, motion, s, color);
             float3 mn = min(min(min(a,b),min(d,e)),min(min(f,g),min(h,i)));
             float3 mx = max(max(max(a,b),max(d,e)),max(max(f,g),max(h,i)));
             mn = min(mn, c0); mx = max(mx, c0);
@@ -482,7 +539,7 @@ final class FrameEnhancer: NSObject {
             float3 sum = (a+b+d+e+f+g+h+i) * wgt + c0;
             c = clamp(sum / (1.0 + 8.0 * wgt), 0.0, 1.0);
         } else {
-            c = frameColor(uv, alpha, mvOn, pY, pUV, cY, cUV, motion, s);
+            c = frameColor(uv, alpha, mvOn, pY, pUV, cY, cUV, motion, s, color);
         }
         return float4(clamp(c, 0.0, 1.0), 1.0);
     }
