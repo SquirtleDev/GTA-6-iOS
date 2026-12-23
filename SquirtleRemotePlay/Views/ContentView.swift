@@ -68,7 +68,6 @@ struct ContentView: View {
                 footer(s)
             }
         }
-        .ignoresSafeArea()
         .fullScreenCover(item: $popup) { p in
             PopupView(kind: p).environmentObject(store)
         }
