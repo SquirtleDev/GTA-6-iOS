@@ -157,6 +157,7 @@ final class ControllerInput {
     var onRumbleLog: ((String) -> Void)?
     private var lastRumbleLog = Date.distantPast
     private var rumbleEventCount = 0
+    private var rumbleGeneration = 0
 
     func playRumble(left: UInt8, right: UInt8) {
         rumbleEventCount += 1
@@ -172,7 +173,18 @@ final class ControllerInput {
         if strength <= 0.01 { DispatchQueue.main.async { [weak self] in self?.stopRumble() }; return }
         let sharpness = Double(right) / 255.0
         DispatchQueue.main.async { [weak self] in
-            self?.updateRumble(strength: min(strength, 1), sharpness: sharpness)
+            guard let self else { return }
+            self.updateRumble(strength: min(strength, 1), sharpness: sharpness)
+            // DualSense haptics silence is never transmitted (no
+            // zero packet when the effect ends), so without this
+            // watchdog the impact timer would buzz forever after
+            // the last nonzero frame. Haptics frames land ~100/s
+            // while active; 0.35s of silence = effect over.
+            self.rumbleGeneration += 1
+            let gen = self.rumbleGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                if self?.rumbleGeneration == gen { self?.stopRumble() }
+            }
         }
     }
 
