@@ -1,0 +1,128 @@
+
+import Foundation
+import AuthenticationServices
+import UIKit
+
+// In-app PSN sign-in to fetch the PSN Account ID automatically.
+// Uses Sony's official Remote Play OAuth page (same flow Chiaki uses).
+// The user types credentials only into Sony's page in the system auth
+// session; this app never sees, logs or stores the password. Only the
+// resulting 8-byte Account ID is kept, in the Keychain.
+@MainActor
+final class PSNLogin: NSObject, ASWebAuthenticationPresentationContextProviding {
+    static let shared = PSNLogin()
+    private var session: ASWebAuthenticationSession?
+
+    private let clientID = "ba495a24-818c-472b-b12d-ff231c1b5745"
+    private let clientSecret = "mvaiZkRsAsI1IBkY"
+    private let redirectURI = "https://remoteplay.dl.playstation.net/remoteplay/redirect"
+
+    enum LoginError: LocalizedError {
+        case cancelled, noCode, token, account, network
+        var errorDescription: String? {
+            switch self {
+            case .cancelled: return "PSN sign-in was cancelled."
+            case .noCode: return "Sony didn't return a sign-in code. Try again."
+            case .token: return "Sony rejected the sign-in code. Try again."
+            case .account: return "Couldn't read your PSN Account ID. Try again."
+            case .network: return "Network error talking to Sony. Check Wi-Fi and try again."
+            }
+        }
+    }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first { $0.isKeyWindow } ?? ASPresentationAnchor()
+    }
+
+    /// Opens Sony's login, exchanges the code, returns 8-byte Account ID.
+    func fetchAccountID() async throws -> Data {
+        let code = try await authorize()
+        let token = try await exchange(code: code)
+        return try await accountID(token: token)
+    }
+
+    private func authorize() async throws -> String {
+        var c = URLComponents(string: "https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/authorize")!
+        c.queryItems = [
+            .init(name: "service_entity", value: "urn:service-entity:psn"),
+            .init(name: "response_type", value: "code"),
+            .init(name: "client_id", value: clientID),
+            .init(name: "redirect_uri", value: redirectURI),
+            .init(name: "scope", value: "psn:clientapp"),
+            .init(name: "request_locale", value: "en_US"),
+            .init(name: "ui", value: "pr"),
+            .init(name: "service_logo", value: "ps"),
+            .init(name: "layout_type", value: "popup"),
+            .init(name: "smcid", value: "remoteplay"),
+            .init(name: "prompt", value: "always"),
+            .init(name: "PlatformPrivacyWs1", value: "minimal"),
+        ]
+        let url = c.url!
+        return try await withCheckedThrowingContinuation { cont in
+            // Callback is Sony's https redirect page; ASWebAuthenticationSession
+            // can't intercept https, so use the https callback API (iOS 17.4+)
+            // matching that host/path. Fallback scheme kept for older iOS:
+            // session still shows Sony page; user can cancel.
+            let s: ASWebAuthenticationSession
+            if #available(iOS 17.4, *) {
+                s = ASWebAuthenticationSession(url: url,
+                    callback: .https(host: "remoteplay.dl.playstation.net", path: "/remoteplay/redirect")) { cb, err in
+                    if let cb,
+                       let code = URLComponents(url: cb, resolvingAgainstBaseURL: false)?
+                           .queryItems?.first(where: { $0.name == "code" })?.value {
+                        cont.resume(returning: code)
+                    } else if let err = err as? ASWebAuthenticationSessionError,
+                              err.code == .canceledLogin {
+                        cont.resume(throwing: LoginError.cancelled)
+                    } else {
+                        cont.resume(throwing: LoginError.noCode)
+                    }
+                }
+            } else {
+                s = ASWebAuthenticationSession(url: url, callbackURLScheme: nil) { _, _ in
+                    cont.resume(throwing: LoginError.noCode)
+                }
+            }
+            s.presentationContextProvider = self
+            s.prefersEphemeralWebBrowserSession = false
+            self.session = s
+            if !s.start() { cont.resume(throwing: LoginError.noCode) }
+        }
+    }
+
+    private func basicAuth() -> String {
+        "Basic " + Data("\(clientID):\(clientSecret)".utf8).base64EncodedString()
+    }
+
+    private func exchange(code: String) async throws -> String {
+        var req = URLRequest(url: URL(string: "https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/token")!)
+        req.httpMethod = "POST"
+        req.setValue(basicAuth(), forHTTPHeaderField: "Authorization")
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        let body = "grant_type=authorization_code&code=\(code)&redirect_uri=\(redirectURI)&"
+        req.httpBody = body.data(using: .utf8)
+        let data: Data
+        do { data = try await URLSession.shared.data(for: req).0 }
+        catch { throw LoginError.network }
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let token = obj["access_token"] as? String else { throw LoginError.token }
+        return token
+    }
+
+    private func accountID(token: String) async throws -> Data {
+        let esc = token.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? token
+        var req = URLRequest(url: URL(string: "https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/token/\(esc)")!)
+        req.setValue(basicAuth(), forHTTPHeaderField: "Authorization")
+        let data: Data
+        do { data = try await URLSession.shared.data(for: req).0 }
+        catch { throw LoginError.network }
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let uidStr = obj["user_id"] as? String,
+              let uid = UInt64(uidStr) else { throw LoginError.account }
+        var be = uid.bigEndian
+        return Data(bytes: &be, count: 8)
+    }
+}
