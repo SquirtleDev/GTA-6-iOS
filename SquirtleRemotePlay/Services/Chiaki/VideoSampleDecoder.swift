@@ -23,6 +23,8 @@ final class VideoSampleDecoder {
     private var parameterSets: [Int: Data] = [:]  // nalType -> bytes
     private var codec: Int = -1                   // 0 H.264, 1/2 H.265
     private var loggedFirstFrame = false
+    private var droppedBacklog = 0
+    private var lastBacklogIDR = Date.distantPast
     /// Diagnostics -> stream log (first frame / format / layer errors).
     var onLog: ((String) -> Void)?
 
@@ -51,6 +53,7 @@ final class VideoSampleDecoder {
         parameterSets = [:]
         codec = -1
         loggedFirstFrame = false
+        droppedBacklog = 0
         displayLayer.flushAndRemoveImage()
     }
 
@@ -60,6 +63,7 @@ final class VideoSampleDecoder {
         let isHEVC = codec != 0
         var slices: [Data] = []
         var sawParameterSet = false
+        var isKeyframe = false
 
         for nal in Self.splitNALs(annexB) {
             guard let first = nal.first else { continue }
@@ -71,6 +75,7 @@ final class VideoSampleDecoder {
                     sawParameterSet = true
                 }
             } else if isHEVC ? (0...21).contains(type) : (1...5).contains(type) {
+                if isHEVC ? (19...21).contains(type) : type == 5 { isKeyframe = true }
                 // Slices only. SEI/AUD/end/filler NALs in the AVCC
                 // payload corrupt the sample for VideoToolbox.
                 slices.append(nal)
@@ -91,9 +96,25 @@ final class VideoSampleDecoder {
         guard let format = formatDescription, !slices.isEmpty else {
             return false  // no parameter sets yet: ask for IDR
         }
+        var requestIDR = false
+        if !displayLayer.isReadyForMoreMediaData {
+            // Backlogged: flush stale queued frames and show the
+            // latest instead of spiraling latency. The current
+            // frame still enqueues (dropping P-frames breaks the
+            // reference chain and smears); a throttled IDR request
+            // cleans up any reference the flush removed.
+            displayLayer.flush()
+            droppedBacklog += 1
+            if !isKeyframe,
+               Date().timeIntervalSince(lastBacklogIDR) > 2 {
+                lastBacklogIDR = Date()
+                requestIDR = true
+            }
+        }
 
         // AVCC payload: each slice prefixed with 4-byte big-endian length.
         var payload = Data()
+        payload.reserveCapacity(annexB.count + slices.count * 4)
         for slice in slices {
             var len = UInt32(slice.count).bigEndian
             withUnsafeBytes(of: &len) { payload.append(contentsOf: $0) }
@@ -153,7 +174,7 @@ final class VideoSampleDecoder {
             loggedFirstFrame = true
             onLog?("first video frame queued (\(payload.count) bytes)")
         }
-        return true
+        return !requestIDR
     }
 
     private func makeFormatDescription(isHEVC: Bool) -> CMVideoFormatDescription? {
@@ -197,25 +218,28 @@ final class VideoSampleDecoder {
     /// Annex-B split: 3/4-byte start codes, trailing zeros trimmed.
     /// Mirrors srp_annexb_for_each in srp_pure.c.
     static func splitNALs(_ data: Data) -> [Data] {
-        let bytes = [UInt8](data)
-        var starts: [(nalStart: Int, codeStart: Int)] = []
-        var i = 0
-        while i + 3 <= bytes.count {
-            if bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 1 {
-                starts.append((i + 3, i))
-                i += 3
-            } else {
-                i += 1
+        // Scan in place (no [UInt8] copy of the whole AU per frame)
+        // and return slices that share the AU's storage.
+        var ranges: [Range<Int>] = []
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var starts: [(nalStart: Int, codeStart: Int)] = []
+            var i = 0
+            while i + 3 <= bytes.count {
+                if bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 1 {
+                    starts.append((i + 3, i))
+                    i += 3
+                } else {
+                    i += 1
+                }
+            }
+            for (index, start) in starts.enumerated() {
+                var end = index + 1 < starts.count ? starts[index + 1].codeStart : bytes.count
+                while end > start.nalStart && bytes[end - 1] == 0 { end -= 1 }
+                if end > start.nalStart { ranges.append(start.nalStart..<end) }
             }
         }
-        var out: [Data] = []
-        for (index, start) in starts.enumerated() {
-            var end = index + 1 < starts.count ? starts[index + 1].codeStart : bytes.count
-            while end > start.nalStart && bytes[end - 1] == 0 { end -= 1 }
-            if end > start.nalStart {
-                out.append(Data(bytes[start.nalStart..<end]))
-            }
-        }
-        return out
+        let base = data.startIndex
+        return ranges.map { data[(base + $0.lowerBound)..<(base + $0.upperBound)] }
     }
 }
