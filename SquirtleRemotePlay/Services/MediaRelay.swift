@@ -59,20 +59,29 @@ final class MediaRelay: ObservableObject {
         hostKey = key
         hostVideoState = "Video connecting to guest…"
         let session = MediaSession(role: .host, code: code, peerID: guestID)
+        session.fecEnabled = RelayService.shared.settingsProvider?().fecOn ?? true
+        session.qosMarking = RelayService.shared.settingsProvider?().qosMarkingOn ?? true
         session.onState = { [weak self] text, _ in
             Task { @MainActor in
                 self?.hostVideoState = text
-                RelayService.shared.onHostLog?(text)
+                // Stats lines (fps/Mbps, 1/s) stay in Host tab
+                // state; only real transitions hit the stream log.
+                if !text.contains("Mbps") {
+                    RelayService.shared.onHostLog?(text)
+                }
             }
         }
         session.onIDRRequest = { [weak self] in
             Task { @MainActor in self?.requestIDRThrottled() }
         }
         hostSession = session
+        // Only now do the bridge taps start firing per frame.
+        sharedChiakiBridge.forwardingEnabled = true
         session.start()
     }
 
     func stopHost() {
+        sharedChiakiBridge.forwardingEnabled = false
         hostSession?.stop()
         hostSession = nil
         hostKey = nil
@@ -105,6 +114,8 @@ final class MediaRelay: ObservableObject {
         guestDecoder.reset()
         guestAudio.volume = guestVolume
         let session = MediaSession(role: .guest, code: code, peerID: nil)
+        session.jitterBuffer = RelayService.shared.settingsProvider?().jitterBufferOn ?? true
+        session.qosMarking = RelayService.shared.settingsProvider?().qosMarkingOn ?? true
         session.guestDecoder = guestDecoder
         session.guestAudio = guestAudio
         session.onState = { [weak self] text, live in
@@ -156,6 +167,9 @@ final class MediaSession {
     var onIDRRequest: (() -> Void)?
     var guestDecoder: VideoSampleDecoder?
     var guestAudio: StreamAudioPlayer?
+    var fecEnabled = true
+    var qosMarking = true
+    var jitterBuffer = true { didSet { reassembler.jitterBuffer = jitterBuffer } }
 
     private let code: String
     private let key: SymmetricKey
@@ -228,6 +242,16 @@ final class MediaSession {
     private var fps = 0
     private var droppedNoPath = 0
     private var lastIDRFromGuest = Date.distantPast
+    // Congestion control: sendVideo/sendAudio are called on the
+    // chiaki thread and hop to `queue`. Without a bound, a slow
+    // guest path queued stale frames unboundedly — encrypting and
+    // sending seconds-old video while stealing CPU from decode.
+    // Cap in-flight frames; when congested drop until the next
+    // keyframe (guest chain stays valid) and ask the PS5 for one.
+    private let pendingLock = NSLock()
+    private var pendingVideo = 0
+    private var pendingAudio = 0
+    private var dropUntilKeyframe = false
 
     init(role: Role, code: String, peerID: String?) {
         self.role = role
@@ -254,9 +278,23 @@ final class MediaSession {
         startedAt = Date()
         fd = socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { publishState("Video failed: no UDP socket", live: false); return }
-        var rcvbuf: Int32 = 1 << 20
+        var rcvbuf: Int32 = 4 << 20  // absorb keyframe bursts
         setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf,
                    socklen_t(MemoryLayout<Int32>.size))
+        var sndbuf: Int32 = 1 << 20
+        setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf,
+                   socklen_t(MemoryLayout<Int32>.size))
+        if qosMarking {
+            // DSCP EF (46 << 2) + Darwin net-service type VI
+            // (interactive video): WiFi WMM + router QoS priority
+            // for guest media over bulk traffic.
+            var tos: Int32 = 46 << 2
+            setsockopt(fd, IPPROTO_IP, IP_TOS, &tos,
+                       socklen_t(MemoryLayout<Int32>.size))
+            var serviceType: Int32 = 3  // NET_SERVICE_TYPE_VI
+            setsockopt(fd, SOL_SOCKET, 0x1116, &serviceType,  // SO_NET_SERVICE_TYPE
+                       socklen_t(MemoryLayout<Int32>.size))
+        }
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
@@ -480,17 +518,49 @@ final class MediaSession {
     // MARK: Sending media (host)
 
     func sendVideo(au: Data, codec: Int) {
+        pendingLock.lock()
+        let congested = pendingVideo >= 2
+        if !congested { pendingVideo += 1 }
+        pendingLock.unlock()
+        if congested {
+            // Already 2 frames in flight: this one would only add
+            // latency. Drop it (and following P-frames, whose
+            // references the guest would miss) until a keyframe.
+            if MediaPacket.isKeyframe(annexB: au, codec: codec) {
+                queue.async { [weak self] in self?.dropUntilKeyframe = false }
+            } else {
+                queue.async { [weak self] in
+                    guard let self, !self.dropUntilKeyframe else { return }
+                    self.dropUntilKeyframe = true
+                    self.onIDRRequest?()
+                }
+                return
+            }
+            pendingLock.lock(); pendingVideo += 1; pendingLock.unlock()
+        }
         queue.async { [weak self] in
-            guard let self, !self.stopped, self.role == .host else { return }
+            guard let self else { return }
+            self.pendingLock.lock(); self.pendingVideo -= 1; self.pendingLock.unlock()
+            guard !self.stopped, self.role == .host else { return }
             guard self.lockedPath != nil else { self.droppedNoPath += 1; return }
-            self.frameID &+= 1
             let keyframe = MediaPacket.isKeyframe(annexB: au, codec: codec)
+            if self.dropUntilKeyframe, !keyframe { return }
+            if keyframe { self.dropUntilKeyframe = false }
+            self.frameID &+= 1
             let pts = UInt32(truncatingIfNeeded:
                 Int(Date().timeIntervalSince1970 * 1000))
-            for fragment in MediaPacket.fragmentVideo(
+            let fragments = MediaPacket.fragmentVideo(
                 au: au, codec: codec, keyframe: keyframe,
-                frameID: self.frameID, ptsMs: pts) {
+                frameID: self.frameID, ptsMs: pts,
+                fecEnabled: self.fecEnabled)
+            for (index, fragment) in fragments.enumerated() {
                 self.sendMedia(self.encrypt(fragment))
+                // Pace bursts: a keyframe is 100+ datagrams; firing
+                // them instantly overflowed the guest/WiFi queues,
+                // losing fragments and killing whole frames (guest
+                // black at 3 fps). ~8 packets per 0.4 ms spreads a
+                // keyframe over ~5 ms, inside the frame budget.
+                if index % 8 == 7 { usleep(400) }
             }
             self.bytesWindow += au.count
             self.framesWindow += 1
@@ -498,8 +568,14 @@ final class MediaSession {
     }
 
     func sendAudio(pcm: Data, channels: Int, sampleRate: Int) {
+        pendingLock.lock()
+        if pendingAudio >= 4 { pendingLock.unlock(); return }  // stale audio = drop
+        pendingAudio += 1
+        pendingLock.unlock()
         queue.async { [weak self] in
-            guard let self, !self.stopped, self.role == .host,
+            guard let self else { return }
+            self.pendingLock.lock(); self.pendingAudio -= 1; self.pendingLock.unlock()
+            guard !self.stopped, self.role == .host,
                   self.lockedPath != nil else { return }
             let (mono, rate) = MediaPacket.downmixMono(
                 pcm: pcm, channels: channels, sampleRate: sampleRate)
@@ -664,6 +740,15 @@ final class MediaSession {
                 lastIDRFromGuest = Date()
                 sendIDRRequest()
             }
+        case MediaPacket.fec where role == .guest:
+            guard let packet = MediaPacket.parseFEC(plain) else { return }
+            bytesWindow += plain.count
+            deliver(reassembler.feedFEC(packet, now: Date().timeIntervalSince1970))
+            if reassembler.needsKeyframe,
+               Date().timeIntervalSince(lastIDRFromGuest) > 1 {
+                lastIDRFromGuest = Date()
+                sendIDRRequest()
+            }
         case MediaPacket.audio where role == .guest:
             guard let audio = MediaPacket.parseAudio(plain) else { return }
             if audio.sampleRate != guestAudioRate {
@@ -755,6 +840,14 @@ final class MediaSession {
         if role == .guest {
             let frames = reassembler.tick(now: now.timeIntervalSince1970)
             deliver(frames)
+            // Black-screen recovery: keep asking for a keyframe
+            // until frames actually release (one request on lock
+            // was easily lost with the first keyframe's fragments).
+            if lockedPath != nil, reassembler.needsKeyframe,
+               now.timeIntervalSince(lastIDRFromGuest) > 1 {
+                lastIDRFromGuest = now
+                sendIDRRequest()
+            }
         }
     }
 
@@ -774,9 +867,18 @@ final class MediaSession {
                       path.label, fps, bitrateMbps)
     }
 
+    private var lastPublishedText = ""
+    private var lastPublishedLive = false
     private func publishState(_ text: String, live: Bool) {
-        guard Date().timeIntervalSince(lastStatePublish) > 0.4 || live else { return }
+        // deliver() calls this per frame; dedupe + 0.4 s throttle
+        // (first live transition always goes through immediately).
+        let firstLive = live && !lastPublishedLive
+        guard firstLive || text != lastPublishedText,
+              firstLive || Date().timeIntervalSince(lastStatePublish) > 0.4
+        else { return }
         lastStatePublish = Date()
+        lastPublishedText = text
+        lastPublishedLive = live
         onState?(text, live)
     }
 
