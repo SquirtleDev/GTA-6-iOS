@@ -31,6 +31,19 @@ final class NativeChiakiBridge: ChiakiBridge {
         controllerInput.onState = { [weak self] state in
             self?.sendController(state)
         }
+        decoder.onLog = { [weak self] message in
+            self?.onEvent?(.log(message))
+        }
+    }
+
+    func setTouchState(_ state: ControllerState) {
+        controllerInput.touchState = state
+    }
+
+    func configureInput(deadzoneLeft: Double, deadzoneRight: Double, vibration: Double) {
+        controllerInput.deadzoneLeftPercent = deadzoneLeft
+        controllerInput.deadzoneRightPercent = deadzoneRight
+        controllerInput.vibrationStrength = min(max(vibration, 0), 1)
     }
 
     func discover() async -> [PS5Console] {
