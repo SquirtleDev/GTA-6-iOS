@@ -61,6 +61,33 @@ final class VideoSampleDecoder {
     private var codec: Int = -1                   // 0 H.264, 1/2 H.265
     private var loggedFirstFrame = false
     private var droppedBacklog = 0
+    /// Input Delay Compensation: on = display-immediately +
+    /// backlog flush (lowest latency); off = queued by PTS,
+    /// smoother on jittery WiFi. Read from settings at attach
+    /// and refreshed periodically in enqueue.
+    var inputDelayCompensation = true
+    // Stats overlay counters (1 s windows).
+    private let statsLock = NSLock()
+    private var statFrames = 0, statBytes = 0
+    private var statWindowStart = Date()
+    private(set) var statsFPS = 0.0
+    private(set) var statsMbps = 0.0
+    var statsText: String {
+        statsLock.lock(); defer { statsLock.unlock() }
+        return String(format: "%.0f fps · %.1f Mbps · drops %d",
+                      statsFPS, statsMbps, droppedBacklog)
+    }
+    private func noteStats(bytes: Int) {
+        statsLock.lock()
+        statFrames += 1; statBytes += bytes
+        let dt = Date().timeIntervalSince(statWindowStart)
+        if dt >= 1 {
+            statsFPS = Double(statFrames) / dt
+            statsMbps = Double(statBytes) * 8 / dt / 1_000_000
+            statFrames = 0; statBytes = 0; statWindowStart = Date()
+        }
+        statsLock.unlock()
+    }
     private var lastBacklogIDR = Date.distantPast
     /// Diagnostics -> stream log (first frame / format / layer errors).
     var onLog: ((String) -> Void)?
@@ -88,6 +115,7 @@ final class VideoSampleDecoder {
     /// Attach display + Metal layers to a host view, aspect honored.
     func attach(to view: UIView, aspect: String) {
         enhancer.apply(EnhanceConfig.current())
+        inputDelayCompensation = EnhanceConfig.inputDelayCompensation()
         enhancer.aspect = aspect
         enhancer.onLog = onLog
         enhancer.onAutoDisable = { [weak self] in self?.vtFailed = true }
@@ -163,7 +191,7 @@ final class VideoSampleDecoder {
             return false  // no parameter sets yet: ask for IDR
         }
         var requestIDR = false
-        if !displayLayer.isReadyForMoreMediaData {
+        if inputDelayCompensation, !displayLayer.isReadyForMoreMediaData {
             // Backlogged: flush stale queued frames and show the
             // latest instead of spiraling latency. The current
             // frame still enqueues (dropping P-frames breaks the
@@ -216,7 +244,8 @@ final class VideoSampleDecoder {
             sampleBufferOut: &sampleBuffer)
         guard sampleStatus == noErr, let sample = sampleBuffer else { return false }
 
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
+        if inputDelayCompensation,
+           let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
            CFArrayGetCount(attachments) > 0 {
             let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0),
                                      to: CFMutableDictionary.self)
@@ -226,7 +255,11 @@ final class VideoSampleDecoder {
         }
 
         enqueueCount += 1
-        if enqueueCount % 30 == 0 { enhancer.apply(EnhanceConfig.current()) }
+        noteStats(bytes: payload.count)
+        if enqueueCount % 30 == 0 {
+            enhancer.apply(EnhanceConfig.current())
+            inputDelayCompensation = EnhanceConfig.inputDelayCompensation()
+        }
         if enhancer.active {
             if vtFailed { vtFailed = false; return false }  // IDR after fallback
             return decodeEnhanced(sample, format: format)
@@ -238,17 +271,6 @@ final class VideoSampleDecoder {
         }
         displayLayer.enqueue(sample)
         if !hasFirstFrame { hasFirstFrame = true; onFirstFrame?() }
-        enqueueCount += 1
-        if enqueueCount % 30 == 0 { enhancer.apply(EnhanceConfig.current()) }
-        if enhancer.active {
-            if vtFailed { vtFailed = false; return false }  // IDR after fallback
-            return decodeEnhanced(sample, format: format)
-        }
-        if displayLayer.status == .failed {
-            onLog?("video layer failed on enqueue: \(String(describing: displayLayer.error))")
-            displayLayer.flushAndRemoveImage()
-            return false
-        }
         if !loggedFirstFrame {
             loggedFirstFrame = true
             onLog?("first video frame queued (\(payload.count) bytes)")
@@ -329,10 +351,25 @@ final class VideoSampleDecoder {
                 var format: CMVideoFormatDescription?
                 let status: OSStatus
                 if isHEVC {
+                    // Tag color explicitly: untagged HEVC gets
+                    // guessed (601/P3) downstream = green tint.
+                    // Codec 2 is the PS5 HDR stream: BT.2020+PQ.
+                    let hdr = self.codec == 2
+                    let ext: [String: Any] = [
+                        kCMFormatDescriptionExtension_ColorPrimaries as String:
+                            hdr ? kCMFormatDescriptionColorPrimaries_ITU_R_2020
+                                : kCMFormatDescriptionColorPrimaries_ITU_R_709_2,
+                        kCMFormatDescriptionExtension_TransferFunction as String:
+                            hdr ? kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ
+                                : kCMFormatDescriptionTransferFunction_ITU_R_709_2,
+                        kCMFormatDescriptionExtension_YCbCrMatrix as String:
+                            hdr ? kCMFormatDescriptionYCbCrMatrix_ITU_R_2020
+                                : kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2,
+                    ]
                     status = CMVideoFormatDescriptionCreateFromHEVCParameterSets(
                         allocator: kCFAllocatorDefault, parameterSetCount: sets.count,
                         parameterSetPointers: pointers, parameterSetSizes: sizes,
-                        nalUnitHeaderLength: 4, extensions: nil,
+                        nalUnitHeaderLength: 4, extensions: ext as CFDictionary,
                         formatDescriptionOut: &format)
                 } else {
                     status = CMVideoFormatDescriptionCreateFromH264ParameterSets(
