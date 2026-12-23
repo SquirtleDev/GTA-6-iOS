@@ -92,8 +92,8 @@ final class NativeChiakiBridge: ChiakiBridge {
         PairedHostStore.save(paired)
     }
 
-    func startStream(console: PS5Console, quality: String, hdr: Bool) async throws {
-        guard let profile = VideoProfile(quality: quality, isPS5: console.isPS5, hdr: hdr) else {
+    func startStream(console: PS5Console, quality: String, hdr: Bool, codec: String) async throws {
+        guard let profile = VideoProfile(quality: quality, isPS5: console.isPS5, hdr: hdr, codecName: codec) else {
             throw ChiakiError.unknownQuality(quality)
         }
         guard let paired = PairedHostStore.load(consoleID: console.id),
