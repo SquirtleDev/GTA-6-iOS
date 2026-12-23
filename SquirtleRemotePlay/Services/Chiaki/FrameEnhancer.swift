@@ -28,15 +28,15 @@ import CoreVideo
 /// falls back to the plain display-layer path if we can't keep up.
 struct EnhanceConfig: Equatable {
     var upscale = "MetalFX"
-    var frameGen = "Off"
+    var frameGen = "Optical Flow · 120"
     var target = 120
     var motionVectors = false
     var autoDisableSlow = true
     var enabled: Bool { upscale != "Off" || frameGen != "Off" }
     /// Read the persisted settings (host + guest decoders both use
     /// this; no plumbing through every view). Defaults are the
-    /// defaults: MetalFX / target 120 / framegen Off /
-    /// motion vectors Off / auto-disable On.
+    /// defaults: MetalFX / framegen Optical Flow · 120 /
+    /// target 120 / motion vectors Off / auto-disable On.
     static func current() -> EnhanceConfig {
         var c = EnhanceConfig()
         guard let d = UserDefaults.standard.data(forKey: "squirtleRemotePlay.settings.v1"),
@@ -51,6 +51,13 @@ struct EnhanceConfig: Equatable {
         }
         if let v = obj["frameGen"] as? String { c.frameGen = v }
         if let v = obj["frameGenTarget"] as? NSNumber { c.target = v.intValue }
+        // Pre-Optical-Flow-default saves carry frameGen="Off" (or
+        // the old placeholder, target still missing); mirror the
+        // SettingsStore migration for early reads.
+        if obj["frameGenOpticalDefault"] == nil &&
+            (c.frameGen == "Off" || obj["frameGenTarget"] == nil) {
+            c.frameGen = "Optical Flow · 120"
+        }
         if let v = obj["motionVectors"] as? NSNumber { c.motionVectors = v.boolValue }
         if let v = obj["autoDisableSlow"] as? NSNumber { c.autoDisableSlow = v.boolValue }
         return c
