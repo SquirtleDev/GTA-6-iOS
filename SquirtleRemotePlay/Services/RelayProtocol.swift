@@ -3,9 +3,13 @@ import Foundation
 // MARK: - Guest relay protocol (M5 phase 1)
 //
 // Free infrastructure only, no paid VPS: signaling + guest input ride a
-// public MQTT broker over secure WebSocket (test.mosquitto.org, the
-// Eclipse Mosquitto project's free test broker; broker.hivemq.com as
-// fallback). The topic is a hash of the join code and every payload is
+// public MQTT brokers over secure WebSocket (Mosquitto, HiveMQ and
+// EMQX free public brokers), all hooked up simultaneously and raced:
+// every message is published to all connected brokers and whichever
+// delivers first wins, duplicates dropped by message id. (Racing to a
+// single broker per phone would break rendezvous — host and guest
+// could pick different brokers and never meet.) The topic is a hash
+// of the join code and every payload is
 // ChaChaPoly-encrypted with a code-derived key (see RelayService), so
 // the broker only ever sees ciphertext on an unguessable topic. Anyone
 // WITH the code can join the topic — that's the point of the code —
@@ -31,6 +35,7 @@ struct RelayMessage: Codable, Equatable {
     var rx: Int16? = nil; var ry: Int16? = nil
     var l2: UInt8? = nil; var r2: UInt8? = nil
     var ts: Double = Date().timeIntervalSince1970
+    var mid: String? = nil      // per-message id, dedupes broker race
 }
 
 struct RelayGuest: Identifiable, Equatable {
@@ -82,6 +87,8 @@ struct RelayQueue: Equatable {
         }
         return nil
     }
+
+    func isPending(id: String) -> Bool { pending.contains { $0.id == id } }
 
     func position(of id: String) -> Int? {
         if active?.id == id { return 0 }
