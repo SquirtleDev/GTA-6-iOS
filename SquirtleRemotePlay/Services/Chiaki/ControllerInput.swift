@@ -61,6 +61,7 @@ final class ControllerInput {
         #endif
         physicalState = .idle
         touchState = .idle
+        stopRumble()
     }
 
     var isControllerConnected: Bool {
@@ -129,42 +130,119 @@ final class ControllerInput {
 
     // MARK: Rumble out
 
+    // Retained haptics state. The old code created a CHHapticEngine as a
+    // local per rumble event and let it deallocate on return, killing
+    // playback instantly (no vibration on device). Engine + player now
+    // live here; one continuous event whose intensity/sharpness are
+    // updated per chiaki rumble event, stopped when motors hit zero.
+    #if canImport(CoreHaptics)
+    private var hapticEngine: CHHapticEngine?
+    private var hapticPlayer: CHHapticAdvancedPatternPlayer?
+    private var hapticOnController = false
+    #endif
+    private var fallbackTimer: Timer?
+    private var fallbackGenerator: UIImpactFeedbackGenerator?
+    private var fallbackStrength: Double = 0
+
     /// Chiaki rumble: left = low-frequency motor, right = high-frequency,
     /// 0...255 each. Plays on the connected controller's haptics when
-    /// available, else a phone impact scaled by the stronger motor.
-    /// Adaptive triggers are NOT relayed (Remote Play exposes no real
-    /// trigger force) — vibration only, per the approved design.
+    /// available, else the phone's. Adaptive triggers are NOT relayed
+    /// (Remote Play exposes no real trigger force) — vibration only.
     func playRumble(left: UInt8, right: UInt8) {
         let strength = Double(max(left, right)) / 255.0 * vibrationStrength
-        guard strength > 0.01 else { return }
-        #if canImport(GameController) && canImport(CoreHaptics)
-        if let controller = GCController.controllers().first,
-           let haptics = controller.haptics,
-           let engine = haptics.createEngine(withLocality: .default) {
+        if strength <= 0.01 { DispatchQueue.main.async { [weak self] in self?.stopRumble() }; return }
+        let sharpness = Double(right) / 255.0
+        DispatchQueue.main.async { [weak self] in
+            self?.updateRumble(strength: min(strength, 1), sharpness: sharpness)
+        }
+    }
+
+    private func updateRumble(strength: Double, sharpness: Double) {
+        #if canImport(CoreHaptics)
+        if CHHapticEngine.capabilitiesForHardware().supportsHaptics {
             do {
-                try engine.start()
-                let intensity = CHHapticEventParameter(
-                    parameterID: .hapticIntensity, value: Float(min(strength, 1)))
-                let sharpness = CHHapticEventParameter(
-                    parameterID: .hapticSharpness,
-                    value: Float(Double(right) / 255.0))
-                let event = CHHapticEvent(eventType: .hapticContinuous,
-                                          parameters: [intensity, sharpness],
-                                          relativeTime: 0, duration: 0.12)
-                let pattern = try CHHapticPattern(events: [event], parameters: [])
-                let player = try engine.makePlayer(with: pattern)
-                try player.start(atTime: CHHapticTimeImmediate)
-                return
+                try ensureHapticEngine()
+                if let player = hapticPlayer {
+                    try player.sendParameters([
+                        CHHapticDynamicParameter(parameterID: .hapticIntensityControl,
+                                                 value: Float(strength), relativeTime: 0),
+                        CHHapticDynamicParameter(parameterID: .hapticSharpnessControl,
+                                                 value: Float(sharpness), relativeTime: 0),
+                    ], atTime: CHHapticTimeImmediate)
+                    return
+                }
             } catch {
-                // fall through to phone haptics
+                // fall through to impact generator
             }
         }
         #endif
-        DispatchQueue.main.async {
-            let style: UIImpactFeedbackGenerator.FeedbackStyle =
-                strength > 0.66 ? .heavy : (strength > 0.33 ? .medium : .light)
-            UIImpactFeedbackGenerator(style: style).impactOccurred(
-                intensity: CGFloat(min(strength, 1)))
+        fallbackStrength = strength
+        if fallbackTimer == nil {
+            let generator = UIImpactFeedbackGenerator(style: .heavy)
+            generator.prepare()
+            fallbackGenerator = generator
+            fallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.09, repeats: true) { [weak self] _ in
+                guard let self, self.fallbackStrength > 0.01 else { return }
+                self.fallbackGenerator?.impactOccurred(intensity: CGFloat(self.fallbackStrength))
+                self.fallbackGenerator?.prepare()
+            }
         }
+    }
+
+    #if canImport(CoreHaptics)
+    private func ensureHapticEngine() throws {
+        // Prefer the physical controller's motors; recreate if the
+        // controller appeared/disappeared since the engine was made.
+        var wantController = false
+        var controllerEngine: CHHapticEngine?
+        #if canImport(GameController)
+        if let controller = GCController.controllers().first, let haptics = controller.haptics {
+            wantController = true
+            if hapticEngine == nil || !hapticOnController {
+                controllerEngine = haptics.createEngine(withLocality: .default)
+            }
+        }
+        #endif
+        if hapticEngine != nil && hapticOnController == wantController && hapticPlayer != nil {
+            try hapticEngine?.start()
+            return
+        }
+        stopRumble()
+        let engine = try controllerEngine ?? CHHapticEngine()
+        engine.isAutoShutdownEnabled = false
+        engine.resetHandler = { [weak self] in
+            try? self?.hapticEngine?.start()
+            try? self?.hapticPlayer?.start(atTime: CHHapticTimeImmediate)
+        }
+        try engine.start()
+        let event = CHHapticEvent(
+            eventType: .hapticContinuous,
+            parameters: [
+                CHHapticEventParameter(parameterID: .hapticIntensity, value: 0.5),
+                CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.5),
+            ],
+            relativeTime: 0, duration: 3600)
+        let pattern = try CHHapticPattern(events: [event], parameters: [])
+        let player = try engine.makeAdvancedPlayer(with: pattern)
+        player.loopEnabled = true
+        try player.start(atTime: CHHapticTimeImmediate)
+        hapticEngine = engine
+        hapticPlayer = player
+        hapticOnController = wantController
+    }
+    #endif
+
+    func stopRumble() {
+        #if canImport(CoreHaptics)
+        try? hapticPlayer?.stop(atTime: CHHapticTimeImmediate)
+        hapticPlayer = nil
+        hapticEngine?.stop()
+        hapticEngine = nil
+        hapticOnController = false
+        #endif
+        fallbackTimer?.invalidate()
+        fallbackTimer = nil
+        fallbackGenerator = nil
+        fallbackStrength = 0
     }
 }
