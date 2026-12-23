@@ -362,15 +362,19 @@ struct StreamView: View {
     private func stick(_ s: S, left: Bool, label: String) -> some View {
         let vx = left ? touch.leftX : touch.rightX
         let vy = left ? touch.leftY : touch.rightY
+        // Left stick pushed past its ring = sprint (L3 held);
+        // ring lights up + label flips so it's obvious it's on.
+        let sprinting = left && activeSticks.contains("SPRINT")
         return ZStack {
-            Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5)
+            Circle().stroke(sprinting ? Theme.pink : Color.white.opacity(0.8),
+                            lineWidth: sprinting ? 3 : 1.5)
                 .frame(width: s.h(112), height: s.h(112))
             Circle().fill(activeSticks.contains(label) ? Theme.pink.opacity(0.85) : Color.black.opacity(0.5)).frame(width: s.h(62), height: s.h(62))
                 .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
                 .offset(x: CGFloat(vx) / 32767 * s.h(25),
                         y: CGFloat(vy) / 32767 * s.h(25))
-            Text(label).font(s.hf(17)).foregroundStyle(.white).noWrap()
-        }.scaleEffect(scale).opacity(opacity)
+            Text(sprinting ? "SPRINT" : label).font(s.hf(17)).foregroundStyle(.white).noWrap()
+        }.scaleEffect(scale).opacity(sprinting ? 1 : opacity)
         .contentShape(Circle())
     }
 
@@ -433,7 +437,11 @@ final class StreamHostView: UIView {
 // 62pt buttons offset 54, 112pt sticks, pills at top 108,
 // PS at 0.78 height, buttonSize/7 scale, S scaling w=W/1170 h=H/658).
 // Multi-touch is native: stick + buttons simultaneously, sliding
-// between buttons reassigns, stick tap = L3/R3 pulse.
+// between buttons reassigns, stick tap = L3/R3 pulse. Left stick
+// pushed PAST its outer ring holds L3 (sprint) until the finger
+// pulls back inside the ring or lifts — host and guest share this
+// tracker, so both get it (guest L3 rides the normal input relay;
+// host filtering never blocks L3).
 
 struct TouchTrackerConfig: Equatable {
     var settings: AppSettings
@@ -479,6 +487,11 @@ final class TouchTrackerUIView: UIView {
         var startPoint: CGPoint
         var current: CGPoint
         var maxDisplacement: CGFloat = 0
+        /// Left stick past the ring: L3 held (sprint). Hysteresis
+        /// state — engages past the ring, releases only once the
+        /// finger is clearly back inside, so hovering on the edge
+        /// can't flicker L3 on/off every touch sample.
+        var sprinting = false
     }
     private struct Region {
         var control: TouchControl
@@ -581,7 +594,8 @@ final class TouchTrackerUIView: UIView {
         var pills: Set<String> = []
         var sticks: Set<String> = []
         let y = bounds.height / 658
-        for a in assignments.values {
+        for id in Array(assignments.keys) {
+            guard var a = assignments[id] else { continue }
             switch a.control {
             case .button(let bit, let pill):
                 bits.insert(bit)
@@ -595,11 +609,37 @@ final class TouchTrackerUIView: UIView {
                                                   size: bounds.size, xbox: config.xbox)
                 let center = centers[left ? TouchControlID.leftStick
                                           : TouchControlID.rightStick] ?? .zero
+                // r = outer ring radius, exactly the drawn ring
+                // (112 design units * y * buttonScale / 2).
                 let r = max(56 * y * config.buttonScale, 1)
-                let vx = Int16(clamping: Int(max(-1, min(1, (a.current.x - center.x) / r)) * 32767))
-                let vy = Int16(clamping: Int(max(-1, min(1, (a.current.y - center.y) / r)) * 32767))
-                if left { state.leftX = vx; state.leftY = vy }
-                else { state.rightX = vx; state.rightY = vy }
+                let dx = a.current.x - center.x
+                let dy = a.current.y - center.y
+                let dist = hypot(dx, dy)
+                // Radial clamp (circular gate like a real stick):
+                // past the ring the direction stays true at full
+                // deflection instead of squaring off per-axis.
+                var nx = dx / r, ny = dy / r
+                let mag = hypot(nx, ny)
+                if mag > 1 { nx /= mag; ny /= mag }
+                let vx = Int16(clamping: Int(nx * 32767))
+                let vy = Int16(clamping: Int(ny * 32767))
+                if left {
+                    state.leftX = vx; state.leftY = vy
+                    // Past the ring = sprint: hold L3. Engage the
+                    // moment the finger crosses the ring, release
+                    // only below 90% of the ring (hysteresis), and
+                    // lifting the finger drops the assignment, so
+                    // L3 can never stick on.
+                    let wasSprinting = a.sprinting
+                    if dist > r { a.sprinting = true }
+                    else if dist < r * 0.9 { a.sprinting = false }
+                    assignments[id] = a
+                    if a.sprinting {
+                        bits.insert(ChiakiButton.l3.rawValue)
+                        sticks.insert("SPRINT")
+                        if !wasSprinting { haptics.impactOccurred() }
+                    }
+                } else { state.rightX = vx; state.rightY = vy }
             }
         }
         state.buttons = bits.reduce(0, |)
