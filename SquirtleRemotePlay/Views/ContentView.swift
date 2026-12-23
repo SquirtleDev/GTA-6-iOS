@@ -6,7 +6,7 @@ enum Tab: String, CaseIterable {
 }
 
 enum Popup: Identifiable {
-    case pairing, joinCode, guestRequest, sessionEnded, timesUp, displayName
+    case pairing, joinCode, guestRequest, sessionEnded, timesUp, displayName, qrScan, banList
     var id: Int { hashValue }
 }
 
@@ -105,6 +105,9 @@ struct ContentView: View {
             // guest entering the code actually reaches this phone.
             relay.settingsProvider = { [weak store] in store?.s ?? AppSettings() }
             relay.onGuestInput = { state in sharedChiakiBridge.setGuestState(state) }
+            relay.onBanGuest = { [weak store] id, name in
+                store?.banGuest(id: id, name: name)
+            }
             relay.onHostLog = { message in
                 sharedChiakiBridge.onEvent?(.log(message))
             }
@@ -169,7 +172,22 @@ struct ContentView: View {
             GuestControlView().environmentObject(store)
         }
         .fullScreenCover(item: $popup) { p in
-            PopupView(kind: p).environmentObject(store)
+            if p == .qrScan {
+                QRScannerView { code in
+                    UserDefaults.standard.set(code, forKey: "guestJoinCode")
+                    relay.join(code: code)
+                }
+            } else {
+                PopupView(kind: p).environmentObject(store)
+            }
+        }
+        .onOpenURL { url in
+            // squirtle-remoteplay://join?code=12345678 (QR via Camera)
+            if let code = JoinQR.parse(url.absoluteString) {
+                UserDefaults.standard.set(code, forKey: "guestJoinCode")
+                tab = .guest
+                relay.join(code: code)
+            }
         }
         .fullScreenCover(isPresented: $showTouchEditor) {
             TouchEditorView().environmentObject(store)
@@ -214,6 +232,13 @@ struct ContentView: View {
                     }.padding(.horizontal, s.w(16)).frame(height: s.h(36))
                     .background(Rectangle().fill(Color.black.opacity(0.6)))
                     .overlay(Rectangle().stroke(Color.white.opacity(0.7), lineWidth: 1))
+                }.buttonStyle(.plain)
+                Button {
+                    MenuSounds.shared.play(.backCancel); relay.ban(guest)
+                } label: {
+                    Text("BAN").font(s.hf(18)).foregroundStyle(.white).noWrap()
+                        .padding(.horizontal, s.w(16)).frame(height: s.h(36))
+                        .background(Rectangle().fill(Color.red.opacity(0.75)))
                 }.buttonStyle(.plain)
             }
         }
@@ -335,12 +360,12 @@ struct ContentView: View {
 
     private var rowCount: Int {
         switch tab {
-        case .guest: return 8
-        case .video: return 11
-        case .controller: return 7
-        case .audio: return 5
-        case .controls: return 9
-        case .host: return 15
+        case .guest: return 10
+        case .video: return 16
+        case .controller: return 12
+        case .audio: return 6
+        case .controls: return 11
+        case .host: return 16
         }
     }
     private func back() {
@@ -388,6 +413,7 @@ struct ContentView: View {
             store.s.jitterBuffer = d.jitterBuffer; store.s.fec = d.fec; store.s.qosMarking = d.qosMarking
             store.s.frameGenTarget = d.frameGenTarget; store.s.motionVectors = d.motionVectors
             store.s.autoDisableSlow = d.autoDisableSlow
+            store.s.pictureInPicture = d.pictureInPicture
         case .audio:
             store.s.voiceChat = d.voiceChat; store.s.gameVolume = d.gameVolume
             store.micEnabled = true; store.s.micVolume = d.micVolume
@@ -396,10 +422,15 @@ struct ContentView: View {
             store.s.vibrationStrength = d.vibrationStrength
             store.s.deadzoneLeft = d.deadzoneLeft; store.s.deadzoneRight = d.deadzoneRight
             store.s.menuHaptics = d.menuHaptics
+            store.s.turboEnabled = d.turboEnabled; store.s.turboButton = d.turboButton
+            store.s.turboRate = d.turboRate
+            store.s.macroEnabled = d.macroEnabled; store.s.macroPreset = d.macroPreset
         case .controls:
             store.s.buttonSize = d.buttonSize; store.s.buttonOpacity = d.buttonOpacity
             store.s.leftHandedFlip = d.leftHandedFlip
             store.s.touchVisibility = d.touchVisibility
+            store.s.touchpadSwipe = d.touchpadSwipe  // back to OFF
+            store.s.mouseLook = d.mouseLook
         case .guest, .host:
             break
         }
@@ -409,6 +440,8 @@ struct ContentView: View {
         let keep = store.s
         var d = AppSettings()
         d.paired = keep.paired; d.joinCode = keep.joinCode
+        d.bannedGuests = keep.bannedGuests  // bans survive restore
+        d.displayName = keep.displayName
         d.dpadCenter = keep.dpadCenter; d.faceCenter = keep.faceCenter
         d.leftStickCenter = keep.leftStickCenter; d.rightStickCenter = keep.rightStickCenter
         d.buttonPositions = keep.buttonPositions
