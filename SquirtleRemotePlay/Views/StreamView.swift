@@ -84,6 +84,10 @@ struct StreamView: View {
                                 .background(Capsule().fill(Color.black.opacity(0.55)))
                         }.buttonStyle(.plain)
                     }
+                    if connected, let last = logs.last {
+                        Text(last).font(s.f(13)).foregroundStyle(.white.opacity(0.55))
+                            .noWrap().allowsHitTesting(false)
+                    }
                     Spacer().allowsHitTesting(false)
                     if !connected {
                         VStack(spacing: s.h(10)) {
@@ -154,7 +158,12 @@ struct StreamView: View {
         sharedChiakiBridge.onEvent = { event in
             DispatchQueue.main.async {
                 switch event {
-                case .connected: connected = true; status = "Connected"
+                case .connected:
+                    connected = true; status = "Connected"
+                    // Prove the vibration path immediately; game rumble
+                    // events are logged below as they arrive.
+                    sharedChiakiBridge.testRumble()
+                    logs.append("connected — test vibration sent")
                 case .disconnected(let r):
                     if connected || !r.isEmpty {
                         connected = false; failed = true
