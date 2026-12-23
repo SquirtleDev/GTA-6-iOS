@@ -15,11 +15,11 @@ import Foundation
 // WITH the code can join the topic — that's the point of the code —
 // but input is only accepted from the one guest the host approved.
 //
-// Phase 1 scope (honest): join code -> host approval popup -> queue
-// (max 3) -> guest controller input injected into the host's Chiaki
-// session. Video/voice are NOT relayed yet: that needs a WebRTC stack
-// (media can't ride a public MQTT broker). Guest sees connection
-// state; host screen stays on the PS5/host phone for now.
+// Scope: join code -> host approval popup -> queue (max 3) ->
+// guest controller input injected into the host's Chiaki session.
+// Phase 2 adds video+audio: media candidates/IDR requests ride this
+// signaling, the media itself is P2P UDP (MediaRelay/MediaProtocol).
+// Voice chat is still not relayed.
 
 /// One relay message (JSON, then encrypted before publish).
 struct RelayMessage: Codable, Equatable {
@@ -36,6 +36,7 @@ struct RelayMessage: Codable, Equatable {
     var l2: UInt8? = nil; var r2: UInt8? = nil
     var ts: Double = Date().timeIntervalSince1970
     var mid: String? = nil      // per-message id, dedupes broker race
+    var cand: String? = nil     // media-candidates: encoded ICE-lite list
 }
 
 struct RelayGuest: Identifiable, Equatable {
