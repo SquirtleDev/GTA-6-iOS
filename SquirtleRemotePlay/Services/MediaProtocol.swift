@@ -49,6 +49,7 @@ enum MediaPacket {
     static let ack: UInt8 = 4
     static let idrRequest: UInt8 = 5
     static let fec: UInt8 = 6
+    static let voice: UInt8 = 7  // PCM16 mono 16k, both directions
     /// FEC group: 1 XOR parity packet per 8 data fragments
     /// (~12.5% overhead, recovers any single loss per group —
     /// a lost fragment otherwise kills the whole frame, and a
@@ -183,8 +184,15 @@ enum MediaPacket {
         d.append(pcmMono16)
         return d
     }
+    static func voicePacket(seq: UInt32, pcmMono16: Data) -> Data {
+        var d = Data([voice])
+        d.appendBE(seq)
+        d.appendBE(UInt32(16000))
+        d.append(pcmMono16)
+        return d
+    }
     static func parseAudio(_ d: Data) -> (seq: UInt32, sampleRate: Int, pcm: Data)? {
-        guard d.count >= 9, d[d.startIndex] == audio else { return nil }
+        guard d.count >= 9, d[d.startIndex] == audio || d[d.startIndex] == voice else { return nil }
         let b = [UInt8](d)
         return (readBE32(b, 1), Int(readBE32(b, 5)), Data(b[9...]))
     }
