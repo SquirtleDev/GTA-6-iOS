@@ -21,7 +21,7 @@ struct TabContent: View {
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
-                Text(sectionTitle).font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+                Text(sectionTitle).font(s.hf(20)).foregroundStyle(.white).noWrap()
                     .padding(.top, s.h(34)).padding(.bottom, s.h(12))
                 HStack(alignment: .top, spacing: s.w(10)) {
                     VStack(spacing: 0) { rows }.frame(width: s.w(490))
@@ -183,7 +183,7 @@ struct TabContent: View {
 
     private func infoRow(_ label: String, _ value: String, _ i: Int) -> some View {
         Row(label: label, index: i, selected: $selected, s: s, height: rowH) {
-            Text(value).font(s.f(20))
+            Text(value).font(s.f(19))
                 .foregroundStyle(selected == i ? Theme.darkText : Theme.lavender).noWrap()
         }
     }
@@ -191,7 +191,7 @@ struct TabContent: View {
         Row(label: "WiFi", index: i, selected: $selected, s: s, height: rowH) {
             HStack(spacing: s.w(10)) {
                 WifiIcon(s: s, dark: selected == i)
-                Text("Strong").font(s.f(20))
+                Text("Strong").font(s.f(19))
                     .foregroundStyle(selected == i ? Theme.darkText : Theme.lavender).noWrap()
             }
         }
@@ -199,7 +199,7 @@ struct TabContent: View {
     private func toggleRow(_ label: String, _ binding: Binding<Bool>, _ i: Int) -> some View {
         Row(label: label, index: i, selected: $selected, s: s, height: rowH) {
             HStack(spacing: s.w(12)) {
-                Text(binding.wrappedValue ? "On" : "Off").font(s.f(20))
+                Text(binding.wrappedValue ? "On" : "Off").font(s.f(19))
                     .foregroundStyle(selected == i ? Theme.darkText : Theme.lavender).noWrap()
                 GTAToggle(isOn: binding, s: s) { MenuSounds.shared.play(.toggle) }
             }
@@ -209,7 +209,7 @@ struct TabContent: View {
         Row(label: label, index: i, selected: $selected, s: s, height: rowH) {
             HStack(spacing: s.w(14)) {
                 GTASlider(value: binding, s: s) { MenuSounds.shared.play(.adjust) }
-                Text("\(Int(binding.wrappedValue))").font(s.f(20))
+                Text("\(Int(binding.wrappedValue))").font(s.f(19))
                     .foregroundStyle(selected == i ? Theme.darkText : Theme.lavender)
                     .noWrap().frame(width: s.w(26), alignment: .leading)
             }
@@ -249,12 +249,12 @@ struct TabContent: View {
         VStack(alignment: .leading, spacing: s.h(8)) {
             HStack {
                 HStack(spacing: s.w(12)) {
-                    Text("WATCHING").font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+                    Text("WATCHING").font(s.hf(20)).foregroundStyle(.white).noWrap()
                     Circle().fill(Theme.pink).frame(width: s.h(11), height: s.h(11))
-                    Text("LIVE").font(s.f(18, .bold)).foregroundStyle(Theme.pink).noWrap()
+                    Text("LIVE").font(s.hf(18)).foregroundStyle(Theme.pink).noWrap()
                 }
                 Spacer()
-                Text("VIEW ONLY").font(s.f(17, .bold)).foregroundStyle(.white).noWrap()
+                Text("VIEW ONLY").font(s.hf(17)).foregroundStyle(.white).noWrap()
             }.frame(width: s.w(490))
             HStack(alignment: .top, spacing: s.w(26)) {
                 ZStack(alignment: .bottomLeading) {
@@ -273,7 +273,7 @@ struct TabContent: View {
                         }
                         Spacer()
                         HStack {
-                            Text("NOW PLAYING").font(s.f(15)).foregroundStyle(Theme.lavender).noWrap()
+                            Text("NOW PLAYING").font(s.hf(15, .medium)).foregroundStyle(Theme.lavender).noWrap()
                             Spacer()
                         }
                         .padding(.horizontal, s.w(10)).frame(height: s.h(26))
@@ -283,13 +283,13 @@ struct TabContent: View {
                 .overlay(Rectangle().stroke(Color.white.opacity(0.5), lineWidth: 1))
                 .onTapGesture { showWatch = true }
                 VStack(alignment: .leading, spacing: s.h(6)) {
-                    Text("QUEUE POSITION").font(s.f(16, .bold)).foregroundStyle(Theme.lavender).noWrap()
-                    Text("2 OF 3").font(s.f(30, .bold)).foregroundStyle(.white).noWrap()
+                    Text("QUEUE POSITION").font(s.hf(16)).foregroundStyle(Theme.lavender).noWrap()
+                    Text("2 OF 3").font(s.hf(30)).foregroundStyle(.white).noWrap()
                     Text("Watching while you wait.\nNo controls until\nit's your turn.")
                         .font(s.f(16)).foregroundStyle(Theme.lavender)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: s.w(8)) {
-                        Text("FULLSCREEN").font(s.f(17, .bold)).foregroundStyle(.white).noWrap()
+                        Text("FULLSCREEN").font(s.hf(17)).foregroundStyle(.white).noWrap()
                         PromptDisc(symbol: "✕", s: s)
                     }.padding(.top, s.h(8)).onTapGesture { showWatch = true }
                 }
@@ -308,10 +308,10 @@ struct TabContent: View {
     private var standardDesc: some View {
         let d = descText
         return VStack(alignment: .leading, spacing: s.h(14)) {
-            Text(d.title).font(s.f(22, .bold)).foregroundStyle(.white).noWrap()
+            Text(d.title).font(s.hf(22)).foregroundStyle(.white).noWrap()
             Rectangle().fill(Theme.divider).frame(height: 1)
             ForEach(Array(d.paragraphs.enumerated()), id: \.offset) { i, p in
-                Text(p).font(s.f(19, d.boldSecond && i == 1 ? .bold : .regular))
+                Text(p).font(s.f(18, d.boldSecond && i == 1 ? .semibold : .regular))
                     .foregroundStyle(i == 0 ? Theme.lavender : .white)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -320,20 +320,20 @@ struct TabContent: View {
 
     private var guestDesc: some View {
         VStack(alignment: .leading, spacing: s.h(14)) {
-            Text("ENTER JOIN CODE").font(s.f(22, .bold)).foregroundStyle(.white).noWrap()
+            Text("ENTER JOIN CODE").font(s.hf(22)).foregroundStyle(.white).noWrap()
             Rectangle().fill(Theme.divider).frame(height: 1)
             Text("Enter the code from your host. They approve your request before you can control their PS5.")
-                .font(s.f(19)).foregroundStyle(Theme.lavender)
+                .font(s.f(18)).foregroundStyle(Theme.lavender)
                 .fixedSize(horizontal: false, vertical: true)
             Text("Your controller inputs are sent to the host. Video and vibration come back to you.")
-                .font(s.f(19, .bold)).foregroundStyle(.white)
+                .font(s.f(18, .semibold)).foregroundStyle(.white)
                 .fixedSize(horizontal: false, vertical: true)
             Text(seed ? "SQRT-7K2P" : (store.s.joinCode.isEmpty ? "—" : store.s.joinCode))
-                .font(s.f(46, .bold)).foregroundStyle(.white).noWrap().padding(.top, s.h(18))
+                .font(s.hf(46)).foregroundStyle(.white).noWrap().padding(.top, s.h(18))
             Rectangle().fill(Theme.divider).frame(height: 1)
-            Text("REQUEST TO JOIN").font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+            Text("REQUEST TO JOIN").font(s.hf(20)).foregroundStyle(.white).noWrap()
             HStack(spacing: s.w(10)) {
-                Text("SEND REQUEST").font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+                Text("SEND REQUEST").font(s.hf(20)).foregroundStyle(.white).noWrap()
                 PromptDisc(symbol: "✕", s: s)
             }.onTapGesture { popup = .joinCode }
             Text(seed ? "Waiting for host approval..." : "No request sent yet.")
@@ -348,20 +348,20 @@ struct TabContent: View {
 
     private var hostDesc: some View {
         VStack(alignment: .leading, spacing: s.h(6)) {
-            Text("JOIN CODE").font(s.f(22, .bold)).foregroundStyle(.white).noWrap()
+            Text("JOIN CODE").font(s.hf(22)).foregroundStyle(.white).noWrap()
             Rectangle().fill(Theme.divider).frame(height: 1)
             Text("Share this code with your guest. They enter it on their device to request control of your PS5 from anywhere in the world.")
-                .font(s.f(19)).foregroundStyle(Theme.lavender)
+                .font(s.f(18)).foregroundStyle(Theme.lavender)
                 .fixedSize(horizontal: false, vertical: true)
             // Settled rule overrides the stale preview text: codes never expire.
             Text("Codes never expire — refreshing generates a new code and kills the old one. You approve every guest before they can play.")
-                .font(s.f(19, .bold)).foregroundStyle(.white)
+                .font(s.f(18, .semibold)).foregroundStyle(.white)
                 .fixedSize(horizontal: false, vertical: true)
             Text(store.s.joinCode.isEmpty ? "—" : store.s.joinCode)
-                .font(s.f(38, .bold)).foregroundStyle(.white).noWrap().padding(.top, s.h(2))
+                .font(s.hf(38)).foregroundStyle(.white).noWrap().padding(.top, s.h(2))
             if seed {
                 Rectangle().fill(Theme.divider).frame(height: 1)
-                Text("GUEST REQUEST").font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+                Text("GUEST REQUEST").font(s.hf(20)).foregroundStyle(.white).noWrap()
                 Text("GuestPlayer · DualSense connected · 84 ms")
                     .font(s.f(17)).foregroundStyle(Theme.lavender).noWrap()
                 HStack(spacing: s.w(90)) {
@@ -370,14 +370,14 @@ struct TabContent: View {
                 }
                 Rectangle().fill(Theme.divider).frame(height: 1)
                 HStack {
-                    Text("CONNECTED GUEST").font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+                    Text("CONNECTED GUEST").font(s.hf(20)).foregroundStyle(.white).noWrap()
                     Spacer()
                     FooterPrompt(label: "KICK", symbol: "△", s: s) { MenuSounds.shared.play(.select) }
                 }
                 Text("GuestPlayer · input on").font(s.f(17)).foregroundStyle(Theme.lavender).noWrap()
                 Rectangle().fill(Theme.divider).frame(height: 1)
                 HStack(spacing: s.w(10)) {
-                    Text("END SESSION").font(s.f(20, .bold)).foregroundStyle(.white).noWrap()
+                    Text("END SESSION").font(s.hf(20)).foregroundStyle(.white).noWrap()
                     PromptDisc(symbol: "✕", s: s)
                 }
                 Text("Blocked buttons are hidden from the guest — touch overlay and guest editor included.")
@@ -469,7 +469,7 @@ struct Row<V: View>: View {
     var action: () -> Void = {}
     var body: some View {
         HStack(spacing: s.w(16)) {
-            Text(label).font(s.f(20, selected == index ? .bold : .semibold))
+            Text(label).font(s.f(19))
                 .foregroundStyle(selected == index ? Theme.darkText : .white).noWrap()
             Spacer(minLength: s.w(12))
             value()
@@ -495,7 +495,7 @@ struct CycleText: View {
     var body: some View {
         HStack(spacing: s.w(10)) {
             if arrows == .both { arrow("<") }
-            Text(text).font(s.f(20, dark ? .bold : .semibold))
+            Text(text).font(s.f(19, dark ? .semibold : .regular))
                 .foregroundStyle(dark ? Theme.darkText : Theme.lavender).noWrap()
             if arrows == .both { arrow(">") } else { arrow("< >") }
         }
