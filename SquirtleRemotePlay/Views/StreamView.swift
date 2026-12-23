@@ -26,6 +26,7 @@ struct StreamView: View {
     @State private var loginPIN = ""
     @State private var needsPIN = false
     @State private var logs: [String] = []
+    @State private var lastLogAppendAt = Date.distantPast
 
     private var xbox: Bool { store.s.controlType == .xbox }
     private var scale: CGFloat { CGFloat(store.s.buttonSize) / 7 }
@@ -86,7 +87,7 @@ struct StreamView: View {
                                 .background(Capsule().fill(Color.black.opacity(0.55)))
                         }.buttonStyle(.plain)
                     }
-                    if connected, let last = logs.last {
+                    if connected, store.s.streamLogShown, let last = logs.last {
                         Text(last).font(s.f(13)).foregroundStyle(.white.opacity(0.55))
                             .noWrap().allowsHitTesting(false)
                     }
@@ -202,7 +203,16 @@ struct StreamView: View {
                         status = r.isEmpty ? "Disconnected" : r
                     }
                 case .loginPinRequest: needsPIN = true; status = "Enter your PS5 login PIN"
-                case .log(let m): logs.append(m); if logs.count > 20 { logs.removeFirst() }
+                case .log(let m):
+                    // No log spam: dedupe + max 2 appends/s, so a
+                    // burst of network lines can't re-render the
+                    // whole stream view (touch overlay included)
+                    // dozens of times a second and steal frame time.
+                    if m != logs.last,
+                       Date().timeIntervalSince(lastLogAppendAt) > 0.5 {
+                        lastLogAppendAt = Date()
+                        logs.append(m); if logs.count > 20 { logs.removeFirst() }
+                    }
                 default: break
                 }
             }
