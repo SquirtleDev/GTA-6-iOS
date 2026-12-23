@@ -33,6 +33,11 @@ struct ControllerState: Equatable {
     var leftX: Int16 = 0; var leftY: Int16 = 0   // Y positive = down (chiaki)
     var rightX: Int16 = 0; var rightY: Int16 = 0
     var l2: UInt8 = 0; var r2: UInt8 = 0
+    /// DualSense touchpad finger: normalized -1000...1000
+    /// (x right, y down) while touchpadActive. Sent as real
+    /// chiaki touch coords (1920x1080) by the native bridge.
+    var touchpadX: Int16 = 0; var touchpadY: Int16 = 0
+    var touchpadActive = false
 
     static let idle = ControllerState()
 
@@ -46,7 +51,10 @@ struct ControllerState: Equatable {
             buttons: buttons | other.buttons,
             leftX: stick(leftX, other.leftX), leftY: stick(leftY, other.leftY),
             rightX: stick(rightX, other.rightX), rightY: stick(rightY, other.rightY),
-            l2: max(l2, other.l2), r2: max(r2, other.r2))
+            l2: max(l2, other.l2), r2: max(r2, other.r2),
+            touchpadX: other.touchpadActive ? other.touchpadX : touchpadX,
+            touchpadY: other.touchpadActive ? other.touchpadY : touchpadY,
+            touchpadActive: touchpadActive || other.touchpadActive)
     }
 
     /// Radial deadzone per stick; percent is the settings value (0...100).
