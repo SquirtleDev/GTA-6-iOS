@@ -27,7 +27,7 @@ import CoreVideo
 /// Auto-Disable If Slow watches GPU frame time + achieved rate and
 /// falls back to the plain display-layer path if we can't keep up.
 struct EnhanceConfig: Equatable {
-    var upscale = "Sharp"
+    var upscale = "MetalFX"
     var frameGen = "Off"
     var target = 120
     var motionVectors = false
@@ -35,7 +35,7 @@ struct EnhanceConfig: Equatable {
     var enabled: Bool { upscale != "Off" || frameGen != "Off" }
     /// Read the persisted settings (host + guest decoders both use
     /// this; no plumbing through every view). Defaults are the
-    /// remembered ones: Sharp / target 120 / framegen Off /
+    /// defaults: MetalFX / target 120 / framegen Off /
     /// motion vectors Off / auto-disable On.
     static func current() -> EnhanceConfig {
         var c = EnhanceConfig()
@@ -43,6 +43,12 @@ struct EnhanceConfig: Equatable {
               let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
         else { return c }
         if let v = obj["upscale"] as? String { c.upscale = v }
+        // Pre-MetalFX-default saves carry the old Sharp default;
+        // SettingsStore migrates + marks them, mirror it here for
+        // reads that happen before that save lands.
+        if obj["upscaleMetalFXDefault"] == nil && c.upscale == "Sharp" {
+            c.upscale = "MetalFX"
+        }
         if let v = obj["frameGen"] as? String { c.frameGen = v }
         if let v = obj["frameGenTarget"] as? NSNumber { c.target = v.intValue }
         if let v = obj["motionVectors"] as? NSNumber { c.motionVectors = v.boolValue }
