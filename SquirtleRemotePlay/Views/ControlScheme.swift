@@ -59,11 +59,16 @@ struct ControlSchemeView: View {
         VStack {
             Spacer()
             HStack(alignment: .bottom) {
-                Text("5 / 6").font(s.f(16)).foregroundStyle(Theme.lavender).noWrap()
+                Text("\((previews.firstIndex(of: preview) ?? 0) + 1) / \(previews.count)").font(s.f(16)).foregroundStyle(Theme.lavender).noWrap()
                 Spacer()
                 HStack(spacing: s.w(28)) {
-                    FooterPrompt(label: "RESTORE ALL", symbol: "△", s: s) { MenuSounds.shared.play(.select) }
-                    FooterPrompt(label: "RESTORE DEFAULT", symbol: "□", s: s) { MenuSounds.shared.play(.select) }
+                    FooterPrompt(label: "RESTORE ALL", symbol: "△", s: s) {
+                        store.s.controlType = .playStation; preview = "On Foot"
+                        store.resetLayout(); MenuSounds.shared.play(.select)
+                    }
+                    FooterPrompt(label: "RESTORE DEFAULT", symbol: "□", s: s) {
+                        preview = "On Foot"; MenuSounds.shared.play(.select)
+                    }
                     FooterPrompt(label: "BACK", symbol: "○", s: s) {
                         MenuSounds.shared.play(.backCancel); dismiss()
                     }
@@ -205,10 +210,18 @@ struct ControlSchemeView: View {
     @ViewBuilder private func deviceGlyph(_ s: S) -> some View {
         switch store.s.controlType {
         case .playStation, .xbox:
-            Image(systemName: "gamecontroller.fill")
-                .font(.system(size: s.h(230)))
-                .foregroundStyle(Color.white.opacity(0.95))
-                .frame(width: s.w(360), height: s.h(280))
+            // Real DualSense / Xbox controller extracted from the approved
+            // mocks — correct sticks, D-pad, face buttons, logos.
+            let name = store.s.controlType == .playStation ? "dualsense" : "xbox-controller"
+            if let url = Bundle.main.url(forResource: name, withExtension: "png"),
+               let img = UIImage(contentsOfFile: url.path) {
+                Image(uiImage: img).resizable().scaledToFit()
+                    .frame(width: s.w(380), height: s.h(280))
+            } else {
+                Image(systemName: "gamecontroller.fill")
+                    .font(.system(size: s.h(230))).foregroundStyle(.white)
+                    .frame(width: s.w(380), height: s.h(280))
+            }
         case .keyboardMouse:
             HStack(alignment: .top, spacing: s.w(20)) {
                 keyboard(s)
@@ -217,41 +230,59 @@ struct ControlSchemeView: View {
         }
     }
 
+    /// Accurate QWERTY: number row, QWERTYUIOP, ASDFGHJKL, ZXCVBNM —
+    /// every letter in its real row/place, wide TAB/CAPS/SHIFT/ENTER,
+    /// spacebar + arrow cluster. WASD + IJKL + ↑ highlighted (bindings).
     private func keyboard(_ s: S) -> some View {
         let rows: [[(String, Bool, CGFloat)]] = [
-            [("Q", false, 1), ("W", true, 1), ("E", false, 1), ("R", false, 1), ("T", false, 1),
-             ("Y", false, 1), ("U", false, 1), ("I", true, 1), ("O", false, 1), ("P", false, 1)],
-            [("TAB", false, 1), ("A", true, 1), ("S", true, 1), ("D", true, 1), ("F", false, 1),
-             ("G", false, 1), ("H", false, 1), ("J", true, 1), ("K", true, 1), ("L", true, 1)],
-            [("SHIFT", false, 1.6), ("Z", false, 1), ("X", false, 1), ("C", false, 1), ("V", false, 1),
-             ("B", false, 1), ("N", false, 1), ("M", false, 1), ("↑", true, 1)],
-            [("CTRL", false, 1.6), ("SPACE", false, 4.2), ("←", false, 1), ("↓", false, 1), ("→", false, 1)],
+            [("`", false, 1), ("1", false, 1), ("2", false, 1), ("3", false, 1),
+             ("4", false, 1), ("5", false, 1), ("6", false, 1), ("7", false, 1),
+             ("8", false, 1), ("9", false, 1), ("0", false, 1), ("-", false, 1),
+             ("=", false, 1), ("⌫", false, 1.6)],
+            [("TAB", false, 1.5), ("Q", false, 1), ("W", true, 1), ("E", false, 1),
+             ("R", false, 1), ("T", false, 1), ("Y", false, 1), ("U", false, 1),
+             ("I", true, 1), ("O", false, 1), ("P", false, 1), ("[", false, 1),
+             ("]", false, 1), ("\\", false, 1.5)],
+            [("CAPS", false, 1.8), ("A", true, 1), ("S", true, 1), ("D", true, 1),
+             ("F", false, 1), ("G", false, 1), ("H", false, 1), ("J", true, 1),
+             ("K", true, 1), ("L", true, 1), (";", false, 1), ("'", false, 1),
+             ("⏎", false, 2.2)],
+            [("SHIFT", false, 2.3), ("Z", false, 1), ("X", false, 1), ("C", false, 1),
+             ("V", false, 1), ("B", false, 1), ("N", false, 1), ("M", false, 1),
+             (",", false, 1), (".", false, 1), ("/", false, 1), ("↑", true, 1),
+             ("SHIFT", false, 1.7)],
+            [("CTRL", false, 1.5), ("ALT", false, 1.25), ("SPACE", false, 5.5),
+             ("ALT", false, 1.25), ("←", false, 1), ("↓", false, 1), ("→", false, 1)],
         ]
-        return VStack(spacing: s.h(6)) {
+        return VStack(spacing: s.h(4)) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                HStack(spacing: s.w(6)) {
+                HStack(spacing: s.w(3)) {
                     ForEach(Array(row.enumerated()), id: \.offset) { _, key in
-                        Text(key.0).font(s.hf(14))
+                        Text(key.0).font(s.hf(11))
                             .foregroundStyle(key.1 ? Theme.darkText : .white).noWrap()
-                            .frame(width: s.w(30 * key.2), height: s.h(36))
-                            .background(RoundedRectangle(cornerRadius: s.h(6))
+                            .frame(width: s.w(21.5 * key.2), height: s.h(30))
+                            .background(RoundedRectangle(cornerRadius: s.h(5))
                                 .fill(key.1 ? Theme.pink : Color(red: 0.13, green: 0.10, blue: 0.20)))
                     }
                 }
             }
         }
-        .padding(s.h(10))
-        .background(RoundedRectangle(cornerRadius: s.h(14)).fill(Color.white.opacity(0.92)))
+        .padding(s.h(8))
+        .background(RoundedRectangle(cornerRadius: s.h(12)).fill(Color.white.opacity(0.92)))
     }
     private func mouse(_ s: S) -> some View {
+        // Real mouse: left/right click split, pink scroll wheel between.
         ZStack(alignment: .top) {
             Capsule().fill(Color.white.opacity(0.95))
                 .overlay(Capsule().stroke(Color.black.opacity(0.5), lineWidth: 1.5))
-            VStack(spacing: 0) {
-                Rectangle().fill(Color.black.opacity(0.6)).frame(width: max(1, s.w(1.5)), height: s.h(22))
-                Capsule().fill(Theme.pink).frame(width: s.w(11), height: s.h(34))
-                    .overlay(Capsule().stroke(Color.black.opacity(0.5), lineWidth: 1))
-            }
-        }.frame(width: s.w(66), height: s.h(168))
+            Rectangle().fill(Color.black.opacity(0.55))
+                .frame(width: max(1, s.w(1.5)), height: s.h(64))
+            Rectangle().fill(Color.black.opacity(0.35))
+                .frame(width: s.w(64), height: max(1, s.h(1.5)))
+                .offset(y: s.h(64))
+            Capsule().fill(Theme.pink).frame(width: s.w(11), height: s.h(34))
+                .overlay(Capsule().stroke(Color.black.opacity(0.5), lineWidth: 1))
+                .padding(.top, s.h(14))
+        }.frame(width: s.w(66), height: s.h(180))
     }
 }
