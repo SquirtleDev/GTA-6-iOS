@@ -27,6 +27,7 @@ struct PopupView: View {
     }
 
     var body: some View {
+        let _ = syncNavHandler()
         GeometryReader { g in
             let s = S(g.size)
             ZStack {
@@ -140,7 +141,11 @@ struct PopupView: View {
         }
         .onReceive(NotificationCenter.default.publisher(
             for: UIResponder.keyboardWillHideNotification)) { _ in kbHeight = 0 }
-        .onAppear { if kind == .pairing || kind == .joinCode { codeFocused = true } }
+        .onAppear {
+            MenuControllerNav.shared.start()
+            if kind == .pairing || kind == .joinCode { codeFocused = true }
+        }
+        .onDisappear { MenuControllerNav.shared.popupHandler = nil }
         .fullScreenCover(isPresented: $showPSNWeb) {
             PSNLoginSheet(onCode: { code in Task { await psnCodeReceived(code) } },
                           onCancel: {
@@ -390,5 +395,26 @@ struct PopupView: View {
     private func cancel() {
         MenuSounds.shared.play(.backCancel)
         dismiss()
+    }
+
+    /// Controller: Cross confirms (PAIR/JOIN/APPROVE/OK), Circle
+    /// cancels/denies, Left deletes a code digit. Refreshed every
+    /// render so it captures current code/busy state; takes priority
+    /// over the menu handler while this popup is open.
+    private func syncNavHandler() {
+        MenuControllerNav.shared.popupHandler = { intent in
+            guard !showPSNWeb else { return }
+            switch intent {
+            case .cross: confirm()
+            case .circle:
+                if kind == .sessionEnded || kind == .timesUp { confirm() }
+                else { cancel() }
+            case .left:
+                if (kind == .pairing || kind == .joinCode) && !code.isEmpty {
+                    code.removeLast(); MenuSounds.shared.play(.adjust)
+                }
+            default: break
+            }
+        }
     }
 }
