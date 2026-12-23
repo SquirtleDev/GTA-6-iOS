@@ -235,3 +235,9 @@ void fake_emit_log(const char *msg)
 	if(g_fake_log && g_fake_log->cb)
 		g_fake_log->cb(CHIAKI_LOG_INFO, msg, g_fake_log->user);
 }
+
+void fake_emit_haptics_frame(uint8_t *buf, size_t len)
+{
+	ChiakiAudioSink sink = g_fake_session->haptics_sink;
+	sink.frame_cb(buf, len, sink.user);
+}
