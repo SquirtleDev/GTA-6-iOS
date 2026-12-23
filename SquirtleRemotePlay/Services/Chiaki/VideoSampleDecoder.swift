@@ -118,7 +118,17 @@ final class VideoSampleDecoder {
         inputDelayCompensation = EnhanceConfig.inputDelayCompensation()
         enhancer.aspect = aspect
         enhancer.onLog = onLog
-        enhancer.onAutoDisable = { [weak self] in self?.vtFailed = true }
+        enhancer.onAutoDisable = { [weak self] in
+            guard let self else { return }
+            self.vtFailed = true
+            // CRITICAL: attach() hid the plain layer while the
+            // enhancer was active. Falling back without un-hiding
+            // it left the black Metal layer on top forever —
+            // the HDR black screen (VT produced nothing for the
+            // 10-bit stream, watchdog disabled the enhancer, and
+            // the working plain path stayed hidden underneath).
+            self.syncLayerVisibility()
+        }
         for layer in [displayLayer, enhancer.metalLayer] as [CALayer] {
             if layer.superlayer !== view.layer { view.layer.addSublayer(layer) }
         }
@@ -133,16 +143,30 @@ final class VideoSampleDecoder {
         if dw > 1920 { dh *= 1920 / dw; dw = 1920 }
         enhancer.metalLayer.drawableSize = CGSize(width: max(dw,1), height: max(dh,1))
         enhancer.metalLayer.contentsScale = scale
-        displayLayer.isHidden = enhancer.active
-        enhancer.metalLayer.isHidden = !enhancer.active
         CATransaction.commit()
+        syncLayerVisibility()
+    }
+
+    /// Plain layer visible iff enhancer is not rendering.
+    /// Called on attach, on every enqueue (config can flip via
+    /// the periodic settings refresh), and on auto-disable.
+    private func syncLayerVisibility() {
+        let enhanced = enhancer.active
+        if displayLayer.isHidden != enhanced
+            || enhancer.metalLayer.isHidden == enhanced {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.displayLayer.isHidden = self.enhancer.active
+                self.enhancer.metalLayer.isHidden = !self.enhancer.active
+            }
+        }
     }
 
     func reset() {
         enhancer.reset()
         if let vtSession { VTDecompressionSessionInvalidate(vtSession) }
         vtSession = nil; vtFormat = nil; vtFailed = false
-        hasFirstFrame = false; enhancedSinceOutput = 0
+        hasFirstFrame = false; enhancedSinceOutput = 0; vtConsecutiveFailures = 0
         formatDescription = nil
         parameterSets = [:]
         codec = -1
@@ -260,6 +284,7 @@ final class VideoSampleDecoder {
             enhancer.apply(EnhanceConfig.current())
             inputDelayCompensation = EnhanceConfig.inputDelayCompensation()
         }
+        syncLayerVisibility()
         if enhancer.active {
             if vtFailed { vtFailed = false; return false }  // IDR after fallback
             return decodeEnhanced(sample, format: format)
@@ -278,35 +303,59 @@ final class VideoSampleDecoder {
         return !requestIDR
     }
 
+    private var vtConsecutiveFailures = 0
     private func decodeEnhanced(_ sample: CMSampleBuffer,
                                 format: CMVideoFormatDescription) -> Bool {
         if vtSession == nil || vtFormat == nil ||
             !CMFormatDescriptionEqual(vtFormat!, otherFormatDescription: format) {
             if let vtSession { VTDecompressionSessionInvalidate(vtSession) }
             vtSession = nil; vtFormat = format
-            let attrs: [String: Any] = [
-                kCVPixelBufferPixelFormatTypeKey as String:
-                    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                kCVPixelBufferMetalCompatibilityKey as String: true,
-            ]
+            // HDR (codec 2) is HEVC Main10. Asking VT for 8-bit
+            // output from a 10-bit stream can yield a session
+            // that accepts frames and produces NOTHING (black).
+            // Request native 10-bit biplanar for HDR (the Metal
+            // shader reads r16/rg16 planes), 8-bit otherwise;
+            // if session creation rejects it, retry the other.
+            let primary: OSType = codec == 2
+                ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            let fallback: OSType = codec == 2
+                ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
             var session: VTDecompressionSession?
-            let status = VTDecompressionSessionCreate(
-                allocator: kCFAllocatorDefault, formatDescription: format,
-                decoderSpecification: nil,
-                imageBufferAttributes: attrs as CFDictionary,
-                outputCallback: nil, decompressionSessionOut: &session)
+            var status: OSStatus = noErr
+            for pixelFormat in [primary, fallback] {
+                let attrs: [String: Any] = [
+                    kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
+                    kCVPixelBufferMetalCompatibilityKey as String: true,
+                ]
+                status = VTDecompressionSessionCreate(
+                    allocator: kCFAllocatorDefault, formatDescription: format,
+                    decoderSpecification: nil,
+                    imageBufferAttributes: attrs as CFDictionary,
+                    outputCallback: nil, decompressionSessionOut: &session)
+                if status == noErr, session != nil { break }
+                session = nil
+            }
             guard status == noErr, let session else {
+                // No VT session at all: disable the enhancer for
+                // real (plain display-layer path, layer un-hidden
+                // via onAutoDisable) instead of retrying forever
+                // behind a black Metal layer.
                 onLog?("enhance VT session failed (\(status)) — plain path")
+                enhancer.forceDisable(reason: "VT session failed")
                 vtFailed = true
                 return false
             }
             vtSession = session
-            onLog?("enhance decode session up")
+            vtConsecutiveFailures = 0
+            onLog?("enhance decode session up\(codec == 2 ? " (HDR 10-bit)" : "")")
         }
         guard let vtSession else { return false }
         enhancedSinceOutput += 1
         if enhancer.submittedCount > 0 {
             enhancedSinceOutput = 0
+            vtConsecutiveFailures = 0
             if !hasFirstFrame { hasFirstFrame = true; onFirstFrame?() }
         } else if enhancedSinceOutput > 90 {
             // VT accepted 90 frames, produced nothing: fall back
@@ -327,7 +376,14 @@ final class VideoSampleDecoder {
                 }
             }
         if status != noErr {
+            vtConsecutiveFailures += 1
             onLog?("enhance decode failed (\(status)) — IDR")
+            if vtConsecutiveFailures >= 30 {
+                // Persistent decode failure (e.g. HDR profile VT
+                // won't take on this path): plain layer shows it.
+                enhancer.forceDisable(reason: "decode failing")
+                vtFailed = true
+            }
             return false
         }
         if !loggedFirstFrame {
@@ -371,6 +427,20 @@ final class VideoSampleDecoder {
                         parameterSetPointers: pointers, parameterSetSizes: sizes,
                         nalUnitHeaderLength: 4, extensions: ext as CFDictionary,
                         formatDescriptionOut: &format)
+                    if status != noErr {
+                        // Color-extension tagging must never be the
+                        // reason there is no format at all (no format
+                        // = every frame dropped = black, audio fine).
+                        // The SPS VUI already carries BT.2020/PQ for
+                        // HDR; untagged beats black.
+                        onLog?("HEVC format with color tags failed (\(status)) — retrying untagged")
+                        format = nil
+                        status = CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+                            allocator: kCFAllocatorDefault, parameterSetCount: sets.count,
+                            parameterSetPointers: pointers, parameterSetSizes: sizes,
+                            nalUnitHeaderLength: 4, extensions: nil,
+                            formatDescriptionOut: &format)
+                    }
                 } else {
                     status = CMVideoFormatDescriptionCreateFromH264ParameterSets(
                         allocator: kCFAllocatorDefault, parameterSetCount: sets.count,
