@@ -476,7 +476,7 @@ struct Row<V: View>: View {
         }
         .padding(.horizontal, s.w(14))
         .frame(height: s.h(height))
-        .background(selected == index ? Color.white : Color.clear)
+        .background(selected == index ? Theme.selectedBar : Color.clear)
         .overlay(alignment: .bottom) {
             if selected != index { Rectangle().fill(Theme.divider).frame(height: 1) }
         }
