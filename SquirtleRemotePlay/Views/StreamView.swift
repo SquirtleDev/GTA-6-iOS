@@ -10,6 +10,7 @@ import QuartzCore
 /// connecting/failed, touch controls translucent + hideable.
 struct StreamView: View {
     @EnvironmentObject var store: SettingsStore
+    @ObservedObject var relay = RelayService.shared
     @Environment(\.dismiss) var dismiss
     @State private var status = "Searching for your PS5…"
     @State private var failed = false
@@ -117,6 +118,9 @@ struct StreamView: View {
                         }.padding(s.w(24)).background(Color.black.opacity(0.65))
                     }
                 }.padding(.horizontal, s.w(20)).padding(.vertical, s.h(14))
+                if let guest = relay.pendingGuest {
+                    guestApprovalBanner(guest, s)
+                }
             }
         }.ignoresSafeArea()
         .task { await connect() }
@@ -132,6 +136,30 @@ struct StreamView: View {
             }
         }
         .onDisappear { stop() }
+    }
+
+    /// Guest request while already streaming: approve/deny without
+    /// leaving the stream (settings overlay can't show over this).
+    private func guestApprovalBanner(_ guest: RelayGuest, _ s: S) -> some View {
+        HStack(spacing: s.w(14)) {
+            Text("\(guest.name) wants control").font(s.hf(18))
+                .foregroundStyle(.white).noWrap()
+            Button { MenuSounds.shared.play(.popupYes); relay.approve(guest) } label: {
+                Text("APPROVE").font(s.hf(17)).foregroundStyle(.black).noWrap()
+                    .padding(.horizontal, s.w(16)).frame(height: s.h(34))
+                    .background(Rectangle().fill(Theme.pink))
+            }.buttonStyle(.plain)
+            Button { MenuSounds.shared.play(.backCancel); relay.deny(guest) } label: {
+                Text("DENY").font(s.hf(17)).foregroundStyle(.white).noWrap()
+                    .padding(.horizontal, s.w(16)).frame(height: s.h(34))
+                    .background(Rectangle().fill(Color.black.opacity(0.6)))
+                    .overlay(Rectangle().stroke(Color.white.opacity(0.7), lineWidth: 1))
+            }.buttonStyle(.plain)
+        }
+        .padding(s.w(14)).background(Color.black.opacity(0.85))
+        .overlay(Rectangle().stroke(Theme.pink, lineWidth: 2))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.top, s.h(64))
     }
 
     private func stop() {
@@ -360,6 +388,9 @@ struct TouchTrackerConfig: Equatable {
     var settings: AppSettings
     var buttonScale: CGFloat
     var xbox: Bool
+    /// Controls removed from hit-testing entirely (guest blocked
+    /// buttons: hidden visually, must not steal taps invisibly).
+    var hiddenIDs: Set<String> = []
 }
 
 enum TouchControl: Equatable {
@@ -450,7 +481,7 @@ final class TouchTrackerUIView: UIView {
         var out: [Region] = []
         func add(_ id: String, _ control: TouchControl, radius: CGFloat,
                  halfWidth: CGFloat? = nil, slop: CGFloat) {
-            guard let c = centers[id] else { return }
+            guard !config.hiddenIDs.contains(id), let c = centers[id] else { return }
             out.append(Region(control: control, center: c, radius: radius,
                               halfWidth: halfWidth, slop: slop))
         }
