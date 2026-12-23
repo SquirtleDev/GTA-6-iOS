@@ -75,7 +75,7 @@ struct ShoulderChip: View {
     var s: S
     var body: some View {
         Text(label).font(s.f(13, .bold)).foregroundStyle(.black).noWrap()
-            .frame(width: s.w(24), height: s.h(18))
+            .frame(width: s.h(24), height: s.h(18))
             .background(UnevenRoundedRectangle(topLeadingRadius: s.h(2), bottomLeadingRadius: s.h(7),
                                                bottomTrailingRadius: s.h(7), topTrailingRadius: s.h(2))
                 .fill(Color.white.opacity(0.95)))
@@ -127,7 +127,7 @@ struct GTAToggle: View {
                 Circle().fill(Color.white)
                     .overlay(Circle().stroke(Color.black.opacity(0.55), lineWidth: 1))
                     .frame(width: s.h(14), height: s.h(14)).padding(s.h(2))
-            }.frame(width: s.w(35), height: s.h(18))
+            }.frame(width: s.h(35), height: s.h(18))
         }.buttonStyle(.plain)
     }
 }
