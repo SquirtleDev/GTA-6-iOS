@@ -84,7 +84,7 @@ struct VideoProfile: Equatable {
     var width: Int; var height: Int; var fps: Int; var bitrateKbps: Int
     var codec: Int  // 0 H.264, 1 H.265, 2 H.265 HDR (ChiakiCodec)
 
-    init?(quality: String, isPS5: Bool, hdr: Bool) {
+    init?(quality: String, isPS5: Bool, hdr: Bool, codecName: String = "H.264") {
         let table: [String: (Int, Int, Int, Int)] = [
             "1080p60": (1920, 1080, 60, 15000), "1080p30": (1920, 1080, 30, 10000),
             "720p60": (1280, 720, 60, 10000), "720p30": (1280, 720, 30, 6000),
@@ -93,7 +93,7 @@ struct VideoProfile: Equatable {
         ]
         guard let v = table[quality] else { return nil }
         width = v.0; height = v.1; fps = v.2; bitrateKbps = v.3
-        codec = !isPS5 ? 0 : (hdr ? 2 : 1)  // H.265 Remote Play is PS5-only
+        codec = (!isPS5 || codecName == "H.264") ? 0 : (hdr ? 2 : 1)  // host codec pick; H.265 PS5-only, HDR needs H.265
     }
 }
 
@@ -123,7 +123,7 @@ protocol ChiakiBridge: AnyObject {
     /// once, never stored). PS5 also needs the 8-byte PSN account ID.
     /// On success keys are saved to Keychain via PairedHostStore.
     func pair(console: PS5Console, pin: String, psnAccountID: Data?) async throws
-    func startStream(console: PS5Console, quality: String, hdr: Bool) async throws
+    func startStream(console: PS5Console, quality: String, hdr: Bool, codec: String) async throws
     func stopStream()
     func sendController(_ state: ControllerState)
     /// Answer a .loginPinRequest event only (see srp_set_login_pin note).
@@ -146,7 +146,7 @@ final class StubChiakiBridge: ChiakiBridge {
     func pair(console: PS5Console, pin: String, psnAccountID: Data?) async throws {
         onEvent?(.notImplemented); throw ChiakiError.notLinked
     }
-    func startStream(console: PS5Console, quality: String, hdr: Bool) async throws {
+    func startStream(console: PS5Console, quality: String, hdr: Bool, codec: String) async throws {
         onEvent?(.notImplemented); throw ChiakiError.notLinked
     }
     func stopStream() {}
