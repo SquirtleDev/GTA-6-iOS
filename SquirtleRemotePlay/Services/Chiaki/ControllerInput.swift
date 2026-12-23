@@ -38,6 +38,11 @@ final class ControllerInput {
         didSet { emit() }
     }
     private var physicalState: ControllerState = .idle
+    /// Keyboard & Mouse state (real GCKeyboard/GCMouse, only
+    /// while Control Type = Keyboard & Mouse).
+    private var kbmState: ControllerState = .idle
+    private var kbm: KeyboardMouseInput?
+    private var turboTimer: Timer?
 
     #if canImport(GameController)
     private var observers: [NSObjectProtocol] = []
@@ -57,6 +62,18 @@ final class ControllerInput {
         })
         for controller in GCController.controllers() { attach(controller) }
         #endif
+        // Real KBM: hardware keyboard + mouse drive the same
+        // merged state. Handler checks the setting per event, so
+        // switching Control Type takes effect without a restart.
+        if kbm == nil {
+            let input = KeyboardMouseInput()
+            input.onState = { [weak self] state in
+                self?.kbmState = state
+                self?.emit()
+            }
+            kbm = input
+        }
+        kbm?.start()
     }
 
     func stop() {
@@ -65,6 +82,9 @@ final class ControllerInput {
         observers = []
         #endif
         physicalState = .idle
+        kbmState = .idle
+        kbm?.stop()
+        turboTimer?.invalidate(); turboTimer = nil
         touchState = .idle
         stopRumble()
     }
@@ -79,9 +99,24 @@ final class ControllerInput {
 
     private func emit() {
         let merged = physicalState.merged(with: touchState).merged(with: guestState)
+            .merged(with: kbmState)
             .applyingDeadzone(leftPercent: deadzoneLeftPercent,
                               rightPercent: deadzoneRightPercent)
-        onState?(merged)
+        let config = InputEffectsConfig.current()
+        onState?(Turbo.apply(merged, config: config))
+        // Turbo needs re-emits while held or the pulse never
+        // toggles (a steady hold produces no new events).
+        if Turbo.isHeld(merged, config: config) {
+            if turboTimer == nil {
+                let interval = 1.0 / Double(max(1, config.turboRate) * 2)
+                turboTimer = Timer.scheduledTimer(
+                    withTimeInterval: interval, repeats: true) { [weak self] _ in
+                    self?.emit()
+                }
+            }
+        } else {
+            turboTimer?.invalidate(); turboTimer = nil
+        }
     }
 
     #if canImport(GameController)
@@ -89,14 +124,15 @@ final class ControllerInput {
         guard let pad = controller.extendedGamepad else { return }
         pad.valueChangedHandler = { [weak self] pad, _ in
             guard let self else { return }
-            self.physicalState = Self.state(from: pad)
+            self.physicalState = Self.state(from: pad, controller: controller)
             self.emit()
         }
-        physicalState = Self.state(from: pad)
+        physicalState = Self.state(from: pad, controller: controller)
         emit()
     }
 
-    static func state(from pad: GCExtendedGamepad) -> ControllerState {
+    static func state(from pad: GCExtendedGamepad,
+                      controller: GCController? = nil) -> ControllerState {
         var buttons: UInt32 = 0
         func press(_ pressed: Bool, _ button: ChiakiButton) {
             if pressed { buttons |= button.rawValue }
@@ -122,7 +158,7 @@ final class ControllerInput {
         func trigger(_ v: Float) -> UInt8 {
             UInt8(clamping: Int((max(0, min(1, v)) * 255).rounded()))
         }
-        return ControllerState(
+        var state = ControllerState(
             buttons: buttons,
             leftX: axis(pad.leftThumbstick.xAxis.value),
             leftY: axis(-pad.leftThumbstick.yAxis.value),
@@ -130,6 +166,26 @@ final class ControllerInput {
             rightY: axis(-pad.rightThumbstick.yAxis.value),
             l2: trigger(pad.leftTrigger.value),
             r2: trigger(pad.rightTrigger.value))
+        // Real DualSense touchpad finger (primary touch), when
+        // the pad exposes it. GameController axes are -1...1,
+        // Y up-positive; chiaki touch is normalized here.
+        if let dualSense = controller?.extendedGamepad as? GCDualSenseGamepad {
+            let touch = dualSense.touchpadPrimary
+            // DirectionPad has no isTouched; nonzero axes (or
+            // the click) mean a finger is down. Dead-center
+            // touch reads 0,0 and is indistinguishable — swipe
+            // movement still registers.
+            if touch.xAxis.value != 0 || touch.yAxis.value != 0
+                || dualSense.touchpadButton.isPressed {
+                state.touchpadActive = true
+                state.touchpadX = Int16(clamping: Int(touch.xAxis.value * 1000))
+                state.touchpadY = Int16(clamping: Int(-touch.yAxis.value * 1000))
+            }
+            if dualSense.touchpadButton.isPressed {
+                state.buttons |= ChiakiButton.touchpad.rawValue
+            }
+        }
+        return state
     }
     #endif
 
