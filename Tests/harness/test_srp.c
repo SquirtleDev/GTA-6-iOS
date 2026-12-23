@@ -265,6 +265,14 @@ static void test_session(void)
 	      fake_last_controller.left_x == 32767 && fake_last_controller.left_y == -32768,
 	      "controller values clamped");
 
+	srp_set_controller_touch(0, 0, 0, 0, 0, 0, 0, true, 1000, -1000);
+	CHECK(fake_last_controller.touches[0].id == 0 &&
+	      fake_last_controller.touches[0].x == 1920 &&
+	      fake_last_controller.touches[0].y == 0,
+	      "touchpad finger coords mapped 1920x1080");
+	srp_set_controller_touch(0, 0, 0, 0, 0, 0, 0, false, 0, 0);
+	CHECK(fake_last_controller.touches[0].id == -1,
+	      "touchpad finger up");
 	srp_set_login_pin("4321");
 	CHECK(strcmp(fake_last_login_pin, "4321") == 0, "login pin forwarded");
 	CHECK(srp_request_idr() == SRP_OK && fake_idr_count == 1, "IDR request");
