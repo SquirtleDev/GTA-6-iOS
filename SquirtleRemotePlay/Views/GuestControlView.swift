@@ -24,6 +24,15 @@ struct GuestControlView: View {
     @State private var activeSticks: Set<String> = []
     @State private var pillExpanded = true
     @State private var pillHideTask: Task<Void, Never>?
+    @StateObject private var pip = PictureInPictureManager()
+    @State private var macro = MacroRunner()
+    @State private var macroState = ControllerState.idle
+    /// Physical controller + real KBM for the guest (merged
+    /// with touch before relay; turbo applies in RelayService).
+    @State private var external = ControllerInput()
+    @State private var externalState = ControllerState.idle
+    @State private var shotStatus = ""
+    @Environment(\.scenePhase) private var scenePhase
 
     /// Control only when active AND host granted Control.
     /// Queued / View permission = queue-watch view-only:
@@ -66,10 +75,7 @@ struct GuestControlView: View {
                     hiddenIDs: hiddenIDs)) { state, bits, pills, sticks in
                     touch = state; pressed = bits
                     pressedPills = pills; activeSticks = sticks
-                    relay.sendGuestInput(state.filtering(
-                        blockPS: store.s.blockPSButton,
-                        blockOptions: store.s.blockOptionsButton,
-                        blockShare: store.s.blockCaptureButton))
+                    sendInput()
                 }
                 }
                 VStack {
@@ -83,6 +89,27 @@ struct GuestControlView: View {
                             .overlay(Capsule().stroke(Color.white.opacity(0.7), lineWidth: 1))
                         }.buttonStyle(.plain)
                         Spacer()
+                        if media.guestVideoLive {
+                            topPill("📷", s) { screenshot() }
+                            if store.s.pictureInPictureOn {
+                                topPill(pip.isActive ? "PiP ■" : "PiP", s) {
+                                    pip.configure(decoder: media.guestDecoder)
+                                    pip.toggle()
+                                }
+                            }
+                            if canControl, store.s.macroOn {
+                                topPill("MACRO", s) {
+                                    macro.run(preset: store.s.macroPresetName)
+                                }
+                            }
+                        }
+                    }
+                    if !shotStatus.isEmpty {
+                        Text(shotStatus).font(s.f(14, .semibold))
+                            .foregroundStyle(Theme.pink).noWrap()
+                            .padding(.horizontal, s.w(12)).frame(height: s.h(26))
+                            .background(Capsule().fill(Color.black.opacity(0.55)))
+                            .allowsHitTesting(false)
                     }
                     Spacer()
                     statusPill(s)
@@ -90,12 +117,31 @@ struct GuestControlView: View {
                 }.padding(.horizontal, s.w(20)).padding(.vertical, s.h(14))
             }
         }.ignoresSafeArea()
-        .onAppear { schedulePillHide() }
+        .onAppear {
+            schedulePillHide()
+            macro.onState = { state in macroState = state; sendInput() }
+            external.onState = { state in externalState = state; sendInput() }
+            external.deadzoneLeftPercent = store.s.deadzoneLeft
+            external.deadzoneRightPercent = store.s.deadzoneRight
+            external.start()
+            pip.configure(decoder: media.guestDecoder)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background, media.guestVideoLive,
+               store.s.pictureInPictureOn {
+                pip.configure(decoder: media.guestDecoder)
+                pip.start()
+            }
+        }
         .onChange(of: pillStateKey) { _, _ in
             pillExpanded = true
             schedulePillHide()
         }
-        .onDisappear { pillHideTask?.cancel(); relay.sendGuestInput(.idle) }
+        .onDisappear {
+            pillHideTask?.cancel()
+            pip.stop(); macro.stop(); external.stop()
+            relay.sendGuestInput(.idle)
+        }
     }
 
     /// State identity for pill re-expansion. Deliberately excludes
@@ -155,6 +201,35 @@ struct GuestControlView: View {
         .allowsHitTesting(false)
     }
 
+    private func sendInput() {
+        guard canControl else { return }
+        relay.sendGuestInput(touch.merged(with: externalState)
+            .merged(with: macroState)
+            .filtering(blockPS: store.s.blockPSButton,
+                       blockOptions: store.s.blockOptionsButton,
+                       blockShare: store.s.blockCaptureButton))
+    }
+    private func topPill(_ label: String, _ s: S,
+                         action: @escaping () -> Void) -> some View {
+        Button { action() } label: {
+            Text(label).font(s.hf(16)).foregroundStyle(.white).noWrap()
+                .padding(.horizontal, s.w(12)).frame(height: s.h(30))
+                .background(Capsule().fill(Color.black.opacity(0.55)))
+                .overlay(Capsule().stroke(Color.white.opacity(0.7), lineWidth: 1))
+        }.buttonStyle(.plain)
+    }
+    private func screenshot() {
+        shotStatus = "Capturing…"
+        media.guestDecoder.captureScreenshot(
+            requestIDR: { MediaRelay.shared.requestGuestIDR() }) { image in
+            guard let image else {
+                shotStatus = "Screenshot failed — no frame yet"; return
+            }
+            VideoSampleDecoder.saveToPhotos(image) { _, message in
+                shotStatus = message
+            }
+        }
+    }
     private func isPressed(_ bit: ChiakiButton) -> Bool { pressed.contains(bit.rawValue) }
 
     // Identical geometry/labels to StreamView.touchOverlay.
