@@ -163,7 +163,18 @@ struct PopupView: View {
 
     private func confirm() {
         MenuSounds.shared.play(.popupYes)
-        if kind == .pairing, code.count == 8 { store.s.paired = true }
+        if kind == .pairing, code.count == 8 {
+            let pin = code
+            Task {
+                // Real pairing: discover on LAN, pair with the Link Device
+                // PIN. Paired only flips on success (stub/PSN-ID-missing
+                // builds honestly stay unpaired).
+                if let console = await sharedChiakiBridge.discover().first,
+                   (try? await sharedChiakiBridge.pair(console: console, pin: pin)) != nil {
+                    await MainActor.run { store.s.paired = true }
+                }
+            }
+        }
         dismiss()
     }
     private func cancel() {
