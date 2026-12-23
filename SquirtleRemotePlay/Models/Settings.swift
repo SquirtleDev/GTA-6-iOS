@@ -12,6 +12,9 @@ struct AppSettings: Codable, Equatable {
     /// row existed still decode (missing key -> default H.264).
     var codec: String? = "H.264"
     var codecName: String { codec ?? "H.264" }
+    /// Video aspect: "16:9" (default, black bars) / "Fill" (crop) / "Stretch".
+    var aspect: String? = "16:9"
+    var aspectName: String { aspect ?? "16:9" }
     var hdr = true; var statsOverlay = true; var inputDelayCompensation = true
     // Controller
     var vibrationStrength = 10.0; var deadzoneLeft = 4.0; var deadzoneRight = 4.0; var menuHaptics = 7.0
