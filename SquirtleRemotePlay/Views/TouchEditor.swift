@@ -39,7 +39,7 @@ struct TouchEditorView: View {
         VStack(spacing: 0) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: s.h(3)) {
-                    Text("TOUCH LAYOUT EDITOR").font(s.f(28, .bold)).foregroundStyle(.white).noWrap()
+                    Text("TOUCH LAYOUT EDITOR").font(s.hf(28)).foregroundStyle(.white).noWrap()
                     HStack(spacing: s.w(36)) {
                         Text("Drag buttons to move them. Tap a button to select it.")
                             .font(s.f(16, .regular)).foregroundStyle(Theme.lavender).noWrap()
@@ -77,7 +77,7 @@ struct TouchEditorView: View {
         }
     }
     private func pill(_ t: String, _ s: S) -> some View {
-        Text(t).font(s.f(17, .bold)).foregroundStyle(.white).noWrap()
+        Text(t).font(s.hf(17)).foregroundStyle(.white).noWrap()
             .padding(.horizontal, s.w(22)).frame(height: s.h(30))
             .background(Capsule().fill(Color.black.opacity(0.5)))
             .overlay(Capsule().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
@@ -129,7 +129,7 @@ struct TouchEditorView: View {
                         }
                     }
                 )
-            Text(label).font(s.f(16, .bold)).foregroundStyle(Theme.pink).noWrap()
+            Text(label).font(s.hf(16)).foregroundStyle(Theme.pink).noWrap()
                 .padding(.horizontal, s.w(14)).frame(height: s.h(26))
                 .background(RoundedRectangle(cornerRadius: s.h(7)).fill(Color.black.opacity(0.65)))
         }
@@ -147,7 +147,7 @@ struct TouchEditorView: View {
                 .frame(width: s.h(112), height: s.h(112))
             Circle().fill(Color.black.opacity(0.5)).frame(width: s.h(62), height: s.h(62))
                 .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1.5))
-            Text(label).font(s.f(17, .bold)).foregroundStyle(.white).noWrap()
+            Text(label).font(s.hf(17)).foregroundStyle(.white).noWrap()
         }.scaleEffect(scale).opacity(opacity)
         .position(x: center.wrappedValue.x * g.size.width,
                   y: center.wrappedValue.y * g.size.height)
@@ -165,7 +165,7 @@ struct TouchEditorView: View {
                 Image(uiImage: img).resizable().scaledToFit()
                     .frame(width: s.h(40), height: s.h(32))
             } else {
-                Text("XBOX").font(s.f(15, .bold)).foregroundStyle(.white).noWrap()
+                Text("XBOX").font(s.hf(15)).foregroundStyle(.white).noWrap()
             }
         }
         .frame(width: s.h(62), height: s.h(62))
