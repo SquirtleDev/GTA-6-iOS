@@ -86,6 +86,13 @@ typedef struct srp_callbacks {
 	/* Decoded PCM16LE, interleaved. Opus decode happens in chiaki. */
 	void (*on_audio_pcm)(const uint8_t *pcm, size_t len, void *user);
 	void (*on_rumble)(int left, int right, void *user); /* 0..255 */
+	/* Adaptive triggers: chiaki trigger_effects + intensity
+	 * (0 off, 1 strong, 2 medium, 3 weak). left/right are
+	 * 10 positional strength bytes each. */
+	void (*on_trigger_effects)(int type_left, int type_right,
+	                           const uint8_t *left,
+	                           const uint8_t *right,
+	                           int intensity, void *user);
 } srp_callbacks;
 
 /* ---- discovery / wake -------------------------------------------------- */
