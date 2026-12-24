@@ -135,6 +135,26 @@ final class MediaRelay: ObservableObject {
             session.sendRumble(left: left, right: right)
         }
     }
+    /// Adaptive triggers to active guest(s); stored so a
+    /// guest locking later gets the current effect.
+    private var lastTrigger: MediaPacket.TriggerEffect?
+    func hostTrigger(typeLeft: Int, typeRight: Int,
+                     left: [UInt8], right: [UInt8],
+                     intensity: Int) {
+        lastTrigger = .init(seq: 0, typeLeft: typeLeft,
+                            typeRight: typeRight,
+                            intensity: intensity,
+                            left: left, right: right)
+        for session in hostSessions.values {
+            session.sendTrigger(typeLeft: typeLeft,
+                                typeRight: typeRight,
+                                left: left, right: right,
+                                intensity: intensity)
+        }
+    }
+    func clearGuestTriggers() {
+        guestRumble.clearAdaptiveTriggers()
+    }
     /// PCM16 tap from the Chiaki bridge (chiaki thread).
     func hostAudioFrame(_ data: Data, channels: Int, sampleRate: Int) {
         for session in hostSessions.values {
@@ -201,6 +221,26 @@ final class MediaRelay: ObservableObject {
             }
         }
         session.onVoice = { pcm in VoiceChat.shared.receive(pcm) }
+        session.onTrigger = { [weak self] effect in
+            guard let self else { return }
+            let enabled = RelayService.shared
+                .settingsProvider?().adaptiveTriggersOn ?? true
+            if enabled,
+               self.guestRumble.applyAdaptiveTriggers(effect) {
+                return
+            }
+            // No DualSense/API or setting off: honest
+            // fallback to rumble/haptics from strength.
+            if !effect.isOff {
+                let l = UInt8(clamping:
+                    Int(effect.left.max() ?? 0) / 2)
+                let r = UInt8(clamping:
+                    Int(effect.right.max() ?? 0) / 2)
+                if l > 0 || r > 0 {
+                    self.guestRumble.playRumble(left: l, right: r)
+                }
+            }
+        }
         session.onRumble = { [weak self] left, right in
             guard let self else { return }
             self.guestRumble.vibrationStrength =
@@ -219,6 +259,7 @@ final class MediaRelay: ObservableObject {
         guestKey = nil
         guestVideoLive = false
         guestRumble.stopRumble()
+        guestRumble.clearAdaptiveTriggers()
         guestAudio.stop()
         guestDecoder.reset()
         refreshVoice()
@@ -257,6 +298,7 @@ final class MediaSession {
     var onHostLog: ((String) -> Void)?
     var onVoice: ((Data) -> Void)?
     var onRumble: ((UInt8, UInt8) -> Void)?  // guest: forwarded game vibration
+    var onTrigger: ((MediaPacket.TriggerEffect) -> Void)?
     /// Host Low Latency Mode: 1 frame in flight instead of 2.
     var lowLatency = false
     var guestDecoder: VideoSampleDecoder?
@@ -728,6 +770,21 @@ final class MediaSession {
         }
     }
 
+    private var triggerSeq: UInt32 = 0
+    func sendTrigger(typeLeft: Int, typeRight: Int,
+                     left: [UInt8], right: [UInt8],
+                     intensity: Int) {
+        queue.async { [weak self] in
+            guard let self, !self.stopped, self.role == .host,
+                  self.lockedPath != nil else { return }
+            self.triggerSeq &+= 1
+            self.sendMedia(self.encrypt(
+                MediaPacket.triggerPacket(
+                    seq: self.triggerSeq, typeLeft: typeLeft,
+                    typeRight: typeRight, intensity: intensity,
+                    left: left, right: right)))
+        }
+    }
     func sendAudio(pcm: Data, channels: Int, sampleRate: Int) {
         pendingLock.lock()
         if pendingAudio >= 4 { pendingLock.unlock(); return }  // stale audio = drop
@@ -963,6 +1020,10 @@ final class MediaSession {
                Int32(bitPattern: r.seq &- lastRumbleSeq) <= 0 { return }
             lastRumbleSeq = r.seq
             onRumble?(r.left, r.right)
+        case MediaPacket.trigger where role == .guest:
+            if let effect = MediaPacket.parseTrigger(plain) {
+                onTrigger?(effect)
+            }
         case MediaPacket.ack where role == .host:
             if plain.count >= 9 {
                 hostAckDecoded = MediaPacket.readBE32(
