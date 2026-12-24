@@ -136,6 +136,7 @@ protocol ChiakiBridge: AnyObject {
     /// Game rumble tap (left/right 0...255) for guest forwarding.
     /// Fires only while forwardingEnabled, like the media taps.
     var onRumbleTap: ((UInt8, UInt8) -> Void)? { get set }
+    var onTriggerTap: ((Int, Int, [UInt8], [UInt8], Int) -> Void)? { get set }
     /// Guest forwarding gate: taps fire ONLY while an approved
     /// guest is active. Off (the normal solo stream) the video/
     /// audio callbacks do zero relay work per frame.
@@ -185,6 +186,7 @@ final class StubChiakiBridge: ChiakiBridge {
     var onFrameTap: ((Data, Int) -> Void)?
     var onAudioTap: ((Data, Int, Int) -> Void)?
     var onRumbleTap: ((UInt8, UInt8) -> Void)?
+    var onTriggerTap: ((Int, Int, [UInt8], [UInt8], Int) -> Void)?
     var forwardingEnabled = false
     func discover() async -> [PS5Console] { [] }
     func pair(console: PS5Console, pin: String, psnAccountID: Data?) async throws {
