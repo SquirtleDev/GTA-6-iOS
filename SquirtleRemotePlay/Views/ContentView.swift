@@ -75,6 +75,20 @@ struct ContentView: View {
         GeometryReader { g in
             let s = S(g)
             let _ = syncNavBox()
+            mainStack(s)
+        }
+        .modifier(LifecycleModifier(
+            showGuestControl: $showGuestControl,
+            popup: $popup, tab: $tab,
+            showTouchEditor: $showTouchEditor,
+            showScheme: $showScheme, showWatch: $showWatch,
+            showStream: $showStream, store: store,
+            relay: relay, navBox: navBox,
+            scenePhase: scenePhase))
+    }
+
+
+    @ViewBuilder private func mainStack(_ s: S) -> some View {
             ZStack {
                 Backdrop()
                 VStack(alignment: .leading, spacing: 0) {
@@ -94,151 +108,6 @@ struct ContentView: View {
                     guestApprovalOverlay(guest, s)
                 }
             }
-        }
-        .onAppear {
-            MenuControllerNav.shared.start()
-            let box = navBox
-            MenuControllerNav.shared.onIntent = { intent in box.handle?(intent) }
-        }
-        .task {
-            if PairedHostStore.loadAny() != nil { store.s.paired = true }
-            // Relay: host listens whenever a join code exists, so a
-            // guest entering the code actually reaches this phone.
-            relay.settingsProvider = { [weak store] in store?.s ?? AppSettings() }
-            relay.onGuestInput = { state in sharedChiakiBridge.setGuestState(state) }
-            relay.onBanGuest = { [weak store] id, name in
-                store?.banGuest(id: id, name: name)
-            }
-            relay.onHostLog = { message in
-                sharedChiakiBridge.onEvent?(.log(message))
-            }
-            // Guest media: host forwards raw stream frames/audio to
-            // the approved guest (MediaRelay); guest IDR requests
-            // come back through onIDRRequest.
-            sharedChiakiBridge.onFrameTap = { data, codec in
-                MediaRelay.shared.hostVideoFrame(data, codec: codec)
-            }
-            sharedChiakiBridge.onAudioTap = { data, channels, rate in
-                MediaRelay.shared.hostAudioFrame(data, channels: channels,
-                                                 sampleRate: rate)
-            }
-            sharedChiakiBridge.onRumbleTap = { left, right in
-                MediaRelay.shared.hostRumble(left: left, right: right)
-            }
-            sharedChiakiBridge.onTriggerTap = { tl, tr, l, r, intensity in
-                MediaRelay.shared.hostTrigger(
-                    typeLeft: tl, typeRight: tr, left: l,
-                    right: r, intensity: intensity)
-            }
-            MediaRelay.shared.onIDRRequest = {
-                sharedChiakiBridge.requestIDR()
-            }
-            MediaRelay.shared.onStreamRestart = { h264 in
-                sharedChiakiBridge.restartStream(
-                    h264Fallback: h264)
-            }
-            MediaRelay.shared.parameterSetProvider = { codec in
-                (sharedChiakiBridge as? NativeChiakiBridge)?
-                    .decoder.parameterSetData(codec: codec)
-            }
-            MediaRelay.shared.guestVolume = Float(store.s.gameVolume / 10)
-            if !store.s.joinCode.isEmpty { relay.startHosting(code: store.s.joinCode) }
-            // Persistent queue spot: auto-rejoin same host when
-            // Reconnect Auto-Resume is on; Guest tab also offers
-            // a manual Resume row either way.
-            if store.s.reconnectAutoResume, relay.savedQueueSpot != nil,
-               relay.guestState == .idle {
-                relay.resumeQueueSpot()
-            }
-            _ = await sharedChiakiBridge.discover()
-        }
-        .onChange(of: store.s.joinCode) { _, code in
-            if !code.isEmpty { relay.startHosting(code: code) }
-        }
-        .onChange(of: store.s.hostTakeover) { _, takeover in
-            relay.broadcastHostState()
-            if takeover {
-                MediaRelay.shared.hostTrigger(
-                    typeLeft: 0, typeRight: 0,
-                    left: [UInt8](repeating: 0, count: 10),
-                    right: [UInt8](repeating: 0, count: 10),
-                    intensity: 0)
-                MediaRelay.shared.clearGuestTriggers()
-            }
-        }
-        // Typed/preset session timer applies to the active turn
-        // immediately (guest countdown updates via turnEndsAt).
-        .onChange(of: store.s.sessionTimerMinutes) { _, _ in
-            relay.applySessionTimerChange()
-        }
-        .onChange(of: store.s.streamPreset) { _, _ in relay.broadcastHostState() }
-        .onChange(of: relay.guestState) { _, state in
-            // Active = control screen; queued = same screen in
-            // queue-watch view-only mode.
-            if state == .active || state == .readyCheck || relay.isQueued {
-                showGuestControl = true
-            }
-        }
-        .onChange(of: store.s.voiceChat) { _, _ in MediaRelay.shared.refreshVoice() }
-        .onChange(of: store.micEnabled) { _, _ in MediaRelay.shared.refreshVoice() }
-        .onChange(of: store.s.micVolume) { _, _ in MediaRelay.shared.refreshVoice() }
-        .onChange(of: store.s.microphone) { _, _ in MediaRelay.shared.refreshVoice() }
-        .onChange(of: scenePhase) { _, phase in
-            // Background Hosting: keep relay/media alive in
-            // background (audio background mode + bg task).
-            if phase == .background, store.s.backgroundHosting,
-               !store.s.joinCode.isEmpty {
-                BackgroundHosting.shared.start()
-            } else if phase == .active {
-                BackgroundHosting.shared.stop()
-            }
-        }
-        .onChange(of: relay.queue.active?.id) { old, new in
-            // Guest approved/promoted on THIS phone (host): start the
-            // PS5 stream automatically if paired and not already in
-            // it — guest input reaches the console only through a
-            // live session. Only on a new active guest, so manually
-            // disconnecting afterwards doesn't bounce straight back.
-            if new != nil, new != old, !showStream, !showGuestControl,
-               PairedHostStore.loadAny() != nil {
-                showStream = true
-            }
-        }
-        .fullScreenCover(isPresented: $showGuestControl) {
-            GuestControlView().environmentObject(store)
-        }
-        .fullScreenCover(item: $popup) { p in
-            if p == .qrScan {
-                QRScannerView { code in
-                    UserDefaults.standard.set(code, forKey: "guestJoinCode")
-                    relay.join(code: code)
-                }
-            } else {
-                PopupView(kind: p).environmentObject(store)
-            }
-        }
-        .onOpenURL { url in
-            // squirtle-remoteplay://join?code=12345678 (QR via Camera)
-            if let code = JoinQR.parse(url.absoluteString) {
-                UserDefaults.standard.set(code, forKey: "guestJoinCode")
-                tab = .guest
-                relay.join(code: code)
-            }
-        }
-        .fullScreenCover(isPresented: $showTouchEditor) {
-            TouchEditorView().environmentObject(store)
-        }
-        .fullScreenCover(isPresented: $showScheme) {
-            ControlSchemeView().environmentObject(store)
-        }
-        .fullScreenCover(isPresented: $showWatch) {
-            WatchFullscreenView()
-        }
-        .fullScreenCover(isPresented: $showStream) {
-            StreamView().environmentObject(store)
-        }
-        .onChange(of: store.s.menuSoundVolume) { _, v in MenuSounds.shared.volume = Float(v / 10) }
-        .onChange(of: store.s.menuHaptics) { _, v in MenuSounds.shared.hapticsScale = CGFloat(v / 10) }
     }
 
     /// Real guest request: host approves/denies. GTA popup style,
@@ -546,5 +415,219 @@ struct WatchFullscreenView: View {
                 .padding(.horizontal, s.w(24)).padding(.top, s.h(18)).padding(.bottom, s.h(36))
             }
         }.ignoresSafeArea()
+    }
+}
+
+/// Covers split out of ContentView.body: the long modifier
+/// chain exceeded the local Swift type-checker budget.
+private struct CoversModifier: ViewModifier {
+    @Binding var showGuestControl: Bool
+    @Binding var popup: Popup?
+    @Binding var tab: Tab
+    @Binding var showTouchEditor: Bool
+    @Binding var showScheme: Bool
+    @Binding var showWatch: Bool
+    @Binding var showStream: Bool
+    var store: SettingsStore
+    var relay: RelayService
+    func body(content: Content) -> some View {
+        content
+        .fullScreenCover(isPresented: $showGuestControl) {
+            GuestControlView().environmentObject(store)
+        }
+        .fullScreenCover(item: $popup) { p in
+            if p == .qrScan {
+                QRScannerView { code in
+                    UserDefaults.standard.set(code, forKey: "guestJoinCode")
+                    relay.join(code: code)
+                }
+            } else {
+                PopupView(kind: p).environmentObject(store)
+            }
+        }
+        .onOpenURL { url in
+            // squirtle-remoteplay://join?code=12345678 (QR via Camera)
+            if let code = JoinQR.parse(url.absoluteString) {
+                UserDefaults.standard.set(code, forKey: "guestJoinCode")
+                tab = .guest
+                relay.join(code: code)
+            }
+        }
+        .fullScreenCover(isPresented: $showTouchEditor) {
+            TouchEditorView().environmentObject(store)
+        }
+        .fullScreenCover(isPresented: $showScheme) {
+            ControlSchemeView().environmentObject(store)
+        }
+        .fullScreenCover(isPresented: $showWatch) {
+            WatchFullscreenView()
+        }
+        .fullScreenCover(isPresented: $showStream) {
+            StreamView().environmentObject(store)
+        }
+    }
+}
+
+private struct LifecycleModifier: ViewModifier {
+    @Binding var showGuestControl: Bool
+    @Binding var popup: Popup?
+    @Binding var tab: Tab
+    @Binding var showTouchEditor: Bool
+    @Binding var showScheme: Bool
+    @Binding var showWatch: Bool
+    @Binding var showStream: Bool
+    var store: SettingsStore
+    var relay: RelayService
+    var navBox: MenuNavBox
+    var scenePhase: ScenePhase
+    func body(content: Content) -> some View {
+        content
+        .onAppear {
+            MenuControllerNav.shared.start()
+            let box = navBox
+            MenuControllerNav.shared.onIntent = { intent in box.handle?(intent) }
+        }
+        .task {
+            if PairedHostStore.loadAny() != nil { store.s.paired = true }
+            // Relay: host listens whenever a join code exists, so a
+            // guest entering the code actually reaches this phone.
+            relay.settingsProvider = { [weak store] in store?.s ?? AppSettings() }
+            relay.onGuestInput = { state in sharedChiakiBridge.setGuestState(state) }
+            relay.onBanGuest = { [weak store] id, name in
+                store?.banGuest(id: id, name: name)
+            }
+            relay.onHostLog = { message in
+                sharedChiakiBridge.onEvent?(.log(message))
+            }
+            // Guest media: host forwards raw stream frames/audio to
+            // the approved guest (MediaRelay); guest IDR requests
+            // come back through onIDRRequest.
+            sharedChiakiBridge.onFrameTap = { data, codec in
+                MediaRelay.shared.hostVideoFrame(data, codec: codec)
+            }
+            sharedChiakiBridge.onAudioTap = { data, channels, rate in
+                MediaRelay.shared.hostAudioFrame(data, channels: channels,
+                                                 sampleRate: rate)
+            }
+            sharedChiakiBridge.onRumbleTap = { left, right in
+                MediaRelay.shared.hostRumble(left: left, right: right)
+            }
+            sharedChiakiBridge.onTriggerTap = { tl, tr, l, r, intensity in
+                MediaRelay.shared.hostTrigger(
+                    typeLeft: tl, typeRight: tr, left: l,
+                    right: r, intensity: intensity)
+            }
+            MediaRelay.shared.onIDRRequest = {
+                sharedChiakiBridge.requestIDR()
+            }
+            MediaRelay.shared.onStreamRestart = { h264 in
+                sharedChiakiBridge.restartStream(
+                    h264Fallback: h264)
+            }
+            MediaRelay.shared.parameterSetProvider = { codec in
+                (sharedChiakiBridge as? NativeChiakiBridge)?
+                    .decoder.parameterSetData(codec: codec)
+            }
+            MediaRelay.shared.guestVolume = Float(store.s.gameVolume / 10)
+            if !store.s.joinCode.isEmpty { relay.startHosting(code: store.s.joinCode) }
+            // Persistent queue spot: auto-rejoin same host when
+            // Reconnect Auto-Resume is on; Guest tab also offers
+            // a manual Resume row either way.
+            if store.s.reconnectAutoResume, relay.savedQueueSpot != nil,
+               relay.guestState == .idle {
+                relay.resumeQueueSpot()
+            }
+            _ = await sharedChiakiBridge.discover()
+        }
+        .modifier(ChangesModifier(
+            showGuestControl: $showGuestControl,
+            popup: $popup, tab: $tab,
+            showTouchEditor: $showTouchEditor,
+            showScheme: $showScheme, showWatch: $showWatch,
+            showStream: $showStream, store: store,
+            relay: relay, scenePhase: scenePhase))
+    }
+}
+
+private struct ChangesModifier: ViewModifier {
+    @Binding var showGuestControl: Bool
+    @Binding var popup: Popup?
+    @Binding var tab: Tab
+    @Binding var showTouchEditor: Bool
+    @Binding var showScheme: Bool
+    @Binding var showWatch: Bool
+    @Binding var showStream: Bool
+    var store: SettingsStore
+    var relay: RelayService
+    var scenePhase: ScenePhase
+    func body(content: Content) -> some View {
+        changes1(changes2(content))
+    }
+    private func changes2(_ content: Content) -> some View {
+        content
+        .onChange(of: store.s.joinCode) { _, code in
+            if !code.isEmpty { relay.startHosting(code: code) }
+        }
+        .onChange(of: store.s.hostTakeover) { _, takeover in
+            relay.broadcastHostState()
+            if takeover == true {
+                MediaRelay.shared.hostTrigger(
+                    typeLeft: 0, typeRight: 0,
+                    left: [UInt8](repeating: 0, count: 10),
+                    right: [UInt8](repeating: 0, count: 10),
+                    intensity: 0)
+                MediaRelay.shared.clearGuestTriggers()
+            }
+        }
+        // Typed/preset session timer applies to the active turn
+        // immediately (guest countdown updates via turnEndsAt).
+        .onChange(of: store.s.sessionTimerMinutes) { _, _ in
+            relay.applySessionTimerChange()
+        }
+        .onChange(of: store.s.streamPreset) { _, _ in relay.broadcastHostState() }
+        .onChange(of: relay.guestState) { _, state in
+            // Active = control screen; queued = same screen in
+            // queue-watch view-only mode.
+            if state == .active || state == .readyCheck || relay.isQueued {
+                showGuestControl = true
+            }
+        }
+    }
+    private func changes1(_ content: some View) -> some View {
+        content
+        .onChange(of: store.s.voiceChat) { _, _ in MediaRelay.shared.refreshVoice() }
+        .onChange(of: store.micEnabled) { _, _ in MediaRelay.shared.refreshVoice() }
+        .onChange(of: store.s.micVolume) { _, _ in MediaRelay.shared.refreshVoice() }
+        .onChange(of: store.s.microphone) { _, _ in MediaRelay.shared.refreshVoice() }
+        .onChange(of: scenePhase) { _, phase in
+            // Background Hosting: keep relay/media alive in
+            // background (audio background mode + bg task).
+            if phase == .background, store.s.backgroundHosting,
+               !store.s.joinCode.isEmpty {
+                BackgroundHosting.shared.start()
+            } else if phase == .active {
+                BackgroundHosting.shared.stop()
+            }
+        }
+        .onChange(of: relay.queue.active?.id) { old, new in
+            // Guest approved/promoted on THIS phone (host): start the
+            // PS5 stream automatically if paired and not already in
+            // it — guest input reaches the console only through a
+            // live session. Only on a new active guest, so manually
+            // disconnecting afterwards doesn't bounce straight back.
+            if new != nil, new != old, !showStream, !showGuestControl,
+               PairedHostStore.loadAny() != nil {
+                showStream = true
+            }
+        }
+        .modifier(CoversModifier(
+            showGuestControl: $showGuestControl,
+            popup: $popup, tab: $tab,
+            showTouchEditor: $showTouchEditor,
+            showScheme: $showScheme, showWatch: $showWatch,
+            showStream: $showStream, store: store,
+            relay: relay))
+        .onChange(of: store.s.menuSoundVolume) { _, v in MenuSounds.shared.volume = Float(v / 10) }
+        .onChange(of: store.s.menuHaptics) { _, v in MenuSounds.shared.hapticsScale = CGFloat(v / 10) }
     }
 }
