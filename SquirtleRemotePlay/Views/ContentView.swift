@@ -6,7 +6,7 @@ enum Tab: String, CaseIterable {
 }
 
 enum Popup: Identifiable {
-    case pairing, joinCode, guestRequest, sessionEnded, timesUp, displayName, qrScan, banList
+    case pairing, joinCode, guestRequest, sessionEnded, timesUp, displayName, qrScan, banList, discordStream
     var id: Int { hashValue }
 }
 
@@ -133,15 +133,26 @@ struct ContentView: View {
             }
             MediaRelay.shared.guestVolume = Float(store.s.gameVolume / 10)
             if !store.s.joinCode.isEmpty { relay.startHosting(code: store.s.joinCode) }
+            // Persistent queue spot: auto-rejoin same host when
+            // Reconnect Auto-Resume is on; Guest tab also offers
+            // a manual Resume row either way.
+            if store.s.reconnectAutoResume, relay.savedQueueSpot != nil,
+               relay.guestState == .idle {
+                relay.resumeQueueSpot()
+            }
             _ = await sharedChiakiBridge.discover()
         }
         .onChange(of: store.s.joinCode) { _, code in
             if !code.isEmpty { relay.startHosting(code: code) }
         }
+        .onChange(of: store.s.hostTakeover) { _, _ in relay.broadcastHostState() }
+        .onChange(of: store.s.streamPreset) { _, _ in relay.broadcastHostState() }
         .onChange(of: relay.guestState) { _, state in
             // Active = control screen; queued = same screen in
             // queue-watch view-only mode.
-            if state == .active || relay.isQueued { showGuestControl = true }
+            if state == .active || state == .readyCheck || relay.isQueued {
+                showGuestControl = true
+            }
         }
         .onChange(of: store.s.voiceChat) { _, _ in MediaRelay.shared.refreshVoice() }
         .onChange(of: store.micEnabled) { _, _ in MediaRelay.shared.refreshVoice() }
@@ -360,12 +371,12 @@ struct ContentView: View {
 
     private var rowCount: Int {
         switch tab {
-        case .guest: return 10
+        case .guest: return 11
         case .video: return 16
         case .controller: return 12
         case .audio: return 6
         case .controls: return 11
-        case .host: return 16
+        case .host: return 19
         }
     }
     private func back() {
@@ -441,6 +452,7 @@ struct ContentView: View {
         var d = AppSettings()
         d.paired = keep.paired; d.joinCode = keep.joinCode
         d.bannedGuests = keep.bannedGuests  // bans survive restore
+        d.discordStreamURL = keep.discordStreamURL
         d.displayName = keep.displayName
         d.dpadCenter = keep.dpadCenter; d.faceCenter = keep.faceCenter
         d.leftStickCenter = keep.leftStickCenter; d.rightStickCenter = keep.rightStickCenter
@@ -455,6 +467,11 @@ struct ContentView: View {
 /// actually playing — this is only the queued/watching state.
 struct WatchFullscreenView: View {
     @Environment(\.dismiss) var dismiss
+    @ObservedObject var relay = RelayService.shared
+    private var queuePosition: Int? {
+        if case .queued(let pos) = relay.guestState { return pos }
+        return nil
+    }
     var body: some View {
         GeometryReader { g in
             let s = S(g.size)
@@ -482,9 +499,19 @@ struct WatchFullscreenView: View {
                     }
                     Spacer()
                     HStack(alignment: .bottom) {
-                        VStack(alignment: .leading, spacing: s.h(2)) {
+                        VStack(alignment: .leading, spacing: s.h(6)) {
                             Text("QUEUE POSITION").font(s.hf(16, .medium)).foregroundStyle(Theme.lavender).noWrap()
-                            Text("2 OF 3").font(s.hf(28)).foregroundStyle(.white).noWrap()
+                            Text(PreviewSeed.enabled ? "2 OF \(RelayQueue.maxWaiting)"
+                                 : queuePosition.map { "#\($0) OF \(RelayQueue.maxWaiting)" } ?? "—")
+                                .font(s.hf(28)).foregroundStyle(.white).noWrap()
+                            if !PreviewSeed.enabled {
+                                QueueSnapshotText(position: nil,
+                                                  activeName: relay.queueActiveName,
+                                                  waitingNames: relay.queueWaitingNames, s: s)
+                            }
+                            DiscordWatchButton(url: PreviewSeed.enabled
+                                               ? DiscordWatchURL.validated("https://discord.gg/squirtleplay") // seed only
+                                               : relay.hostDiscordWatchURL, s: s)
                         }
                         Spacer()
                         Text("No controls until it's your turn")
