@@ -97,6 +97,11 @@ final class RelayService: ObservableObject {
     private var timedGuestID: String?
     private var reconnectTask: Task<Void, Never>?
     private var reconnectAttempts = 0
+    /// Failed manual joins cool down (JoinAttemptThrottle);
+    /// reconnect/reclaim bypass it. Host side: recently denied
+    /// devices can't re-trigger the approval popup for 30 s.
+    private var joinThrottle = JoinAttemptThrottle()
+    private var deniedAtByDevice: [String: Date] = [:]
     /// User explicitly left/denied: never auto-reconnect.
     private var guestIntentionalExit = false
 
@@ -133,7 +138,8 @@ final class RelayService: ObservableObject {
         if timedGuestID != active.id {
             timedGuestID = active.id; activeSince = Date()
         }
-        let minutes = settingsProvider?().sessionTimerMinutes ?? 60
+        let minutes = TurnTimer.validatedMinutes(
+            settingsProvider?().sessionTimerMinutes ?? 60)
         let deadline = (activeSince ?? Date()).addingTimeInterval(Double(minutes) * 60)
         hostTurnEndsAt = deadline
         let wait = max(1, deadline.timeIntervalSinceNow)
@@ -144,6 +150,18 @@ final class RelayService: ObservableObject {
             self.onHostLog?("session timer: \(minutes) min up — auto-kicking \(self.queue.active?.name ?? "guest")")
             self.kick(id: id, force: true)
         }
+    }
+
+    /// Session timer minutes changed (typed or preset): applies
+    /// to the ACTIVE turn right away — deadline recomputes from
+    /// when the turn started and guests get the new turnEndsAt
+    /// countdown immediately. No active guest = next turn uses it.
+    func applySessionTimerChange() {
+        guard queue.active != nil else { return }
+        armSessionTimer()
+        broadcastPositions()
+        publishHostHello()
+        onHostLog?("session timer now \(TurnTimer.validatedMinutes(settingsProvider?().sessionTimerMinutes ?? 60)) min — active turn deadline updated")
     }
 
     /// Host extends the active turn (Host tab EXTEND +5).
@@ -226,8 +244,10 @@ final class RelayService: ObservableObject {
 
     private init() {
         if let d = UserDefaults.standard.data(forKey: Self.spotKey),
-           let spot = try? JSONDecoder().decode(GuestQueueSpot.self, from: d),
-           spot.isFresh {
+           var spot = try? JSONDecoder().decode(GuestQueueSpot.self, from: d),
+           spot.isFresh,
+           let code = JoinCode.canonicalize(spot.code) {
+            spot.code = code   // canonical numeric (legacy kept)
             savedQueueSpot = spot
         }
     }
@@ -249,15 +269,20 @@ final class RelayService: ObservableObject {
     /// Resume a saved queue spot: rejoin the same host; the host
     /// reclaims our exact position by stable device UUID.
     func resumeQueueSpot() {
-        guard let spot = savedQueueSpot, spot.isFresh else { return }
-        join(code: spot.code)
+        guard let spot = savedQueueSpot, spot.isFresh,
+              let code = JoinCode.canonicalize(spot.code) else { return }
+        performJoin(code: code)   // reclaim never throttled
     }
 
     // MARK: Host
 
     func startHosting(code: String) {
-        let code = code.trimmingCharacters(in: .whitespaces).uppercased()
-        guard !code.isEmpty else { return }
+        guard let code = JoinCode.canonicalize(code) else {
+            if !code.trimmingCharacters(in: .whitespaces).isEmpty {
+                hostState = .error("Invalid join code — refresh it on the Host tab")
+            }
+            return
+        }
         if hostCode == code, hostState == .listening || hostState == .connecting { return }
         stopHosting()
         hostCode = code
@@ -400,6 +425,28 @@ final class RelayService: ObservableObject {
                     return
                 }
             }
+            // Approval spam throttle: a device the host just denied
+            // can't re-pop the approval popup for 30 s, and new
+            // pending requests cap at 5 (known guests, reclaim and
+            // the queue itself are unaffected).
+            let isKnown = queue.hasDevice(deviceID)
+                || queue.position(of: msg.from) != nil
+                || queue.isPending(id: msg.from)
+            if !isKnown {
+                if let deniedAt = deniedAtByDevice[deviceID],
+                   Date().timeIntervalSince(deniedAt) < 30 {
+                    hostClient?.send(RelayMessage(
+                        type: "deny", from: sessionID, to: msg.from,
+                        name: "Host declined — wait a bit before asking again"))
+                    return
+                }
+                if queue.pending.count >= 5 {
+                    hostClient?.send(RelayMessage(
+                        type: "deny", from: sessionID, to: msg.from,
+                        name: "Too many requests — try again in a minute"))
+                    return
+                }
+            }
             let guest = RelayGuest(id: msg.from, name: msg.name ?? "Guest",
                                    deviceID: deviceID)
             if queue.request(guest) {
@@ -529,6 +576,7 @@ final class RelayService: ObservableObject {
     }
 
     func deny(_ guest: RelayGuest) {
+        deniedAtByDevice[guest.deviceID.isEmpty ? guest.id : guest.deviceID] = Date()
         queue.deny(id: guest.id)
         hostClient?.send(RelayMessage(type: "deny", from: sessionID, to: guest.id))
     }
@@ -594,9 +642,26 @@ final class RelayService: ObservableObject {
 
     // MARK: Guest
 
+    /// Manual join (popup / Join Host / QR / deep link): code is
+    /// canonicalized (grouped digits and legacy SQRT-XXXXXX both
+    /// accepted) and repeated failures cool down. Reconnect and
+    /// queue-spot reclaim call performJoin directly, unthrottled.
     func join(code: String) {
-        let code = code.trimmingCharacters(in: .whitespaces).uppercased()
-        guard !code.isEmpty else { guestState = .error("Enter a join code first"); return }
+        guard let canonical = JoinCode.canonicalize(code) else {
+            guestState = .error(code.trimmingCharacters(in: .whitespaces).isEmpty
+                ? "Enter a join code first"
+                : "That code isn't valid — enter the host's 8-digit code (1234-5678)")
+            return
+        }
+        let wait = joinThrottle.remaining(now: Date().timeIntervalSince1970)
+        if wait > 0, guestCode != canonical {
+            guestState = .error("Too many failed joins — wait \(wait)s, then check the code and try again")
+            return
+        }
+        performJoin(code: canonical)
+    }
+
+    private func performJoin(code: String) {
         // Re-joining the same code while already in would send leave +
         // request on two connections; if the host processed request
         // first it resent approval, then leave removed the guest —
@@ -693,6 +758,7 @@ final class RelayService: ObservableObject {
             try? await Task.sleep(nanoseconds: 6_000_000_000)
             guard let self, self.guestCode == code, self.guestState == .requesting else { return }
             self.guestState = .noHost
+            self.joinThrottle.registerFailure(now: Date().timeIntervalSince1970)
             self.scheduleReconnect()
         }
     }
@@ -720,6 +786,7 @@ final class RelayService: ObservableObject {
         if let to = msg.to, to != sessionID { return }
         switch msg.type {
         case "approve":
+            joinThrottle.registerSuccess()
             guestTimeoutTask?.cancel()
             hostSessionID = msg.from
             let pos = msg.position ?? 0
@@ -754,6 +821,7 @@ final class RelayService: ObservableObject {
             guestIntentionalExit = true
             guestTimeoutTask?.cancel()
             guestHeartbeatTask?.cancel(); guestHeartbeatTask = nil
+            joinThrottle.registerFailure(now: Date().timeIntervalSince1970)
             guestState = msg.name == "Banned by host"
                 ? .error("Banned by host") : .denied
             hostDiscordWatchURL = nil
@@ -869,8 +937,8 @@ final class RelayService: ObservableObject {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard let self, !Task.isCancelled, !self.guestIntentionalExit,
                   self.guestCode == code else { return }
-            self.guestState = .idle  // allow join() past its guard
-            self.join(code: code)
+            self.guestState = .idle  // allow join past its guard
+            self.performJoin(code: code)   // reconnect never throttled
         }
     }
 
@@ -973,9 +1041,13 @@ private final class MQTTClient: NSObject, URLSessionWebSocketDelegate {
     private let qosMarking: Bool
     init(code: String, sessionID: String, qosMarking: Bool = true) {
         self.qosMarking = qosMarking
-        let digest = SHA256.hash(data: Data("squirtle-relay-topic:\(code)".utf8))
+        // Derivation always uses the canonical code, even if a
+        // caller passed the grouped display form.
+        let code = JoinCode.canonicalize(code)
+            ?? code.trimmingCharacters(in: .whitespaces).uppercased()
+        let digest = SHA256.hash(data: Data(JoinCode.relayTopicInput(code).utf8))
         topic = "srp1/" + digest.map { String(format: "%02x", $0) }.joined().prefix(32)
-        key = SymmetricKey(data: SHA256.hash(data: Data("squirtle-relay-key:\(code)".utf8)))
+        key = SymmetricKey(data: SHA256.hash(data: Data(JoinCode.relayKeyInput(code).utf8)))
         // MUST be unique per client instance: host and guest clients
         // on the SAME phone share the session UUID, and truncating it
         // made both use one MQTT clientID — brokers kick the older
