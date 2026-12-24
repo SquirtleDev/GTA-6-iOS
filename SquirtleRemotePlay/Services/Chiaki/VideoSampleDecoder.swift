@@ -144,6 +144,46 @@ final class VideoSampleDecoder {
     /// True once a frame actually reached the display/Metal layer.
     private(set) var hasFirstFrame = false
     var onFirstFrame: (() -> Void)?
+    /// v1.45 guest fallback: force plain display-layer path
+    /// (enhancer/Metal bypassed) until reset() / new session.
+    private(set) var forcePlainPath = false
+    private(set) var decodedFrames = 0
+    private(set) var lastEnqueueRejected = false
+    private(set) var lastDecoderError = 0
+    var diagnosticParamsMask: Int {
+        var mask = 0
+        for (i, t) in [32, 33, 34, 7, 8].enumerated()
+        where parameterSets[t] != nil { mask |= 1 << i }
+        return mask
+    }
+    var diagnosticCodec: Int { codec }
+    /// Host asked (or local watchdog decided): reset the
+    /// decoder, go plain path, keep parameter sets so the
+    /// next keyframe can build a format immediately.
+    /// Cache parameter sets from any complete AU (even a
+    /// non-keyframe dropped while awaiting IDR).
+    func cacheParameterSets(annexB data: Data, codec: Int) {
+        for nal in Self.splitNALs(data) {
+            guard let first = nal.first else { continue }
+            let type = codec == 0 ? Int(first & 0x1F)
+                : Int((first >> 1) & 0x3F)
+            if [7, 8, 32, 33, 34].contains(type) {
+                parameterSets[type] = Data(nal)
+            }
+        }
+    }
+    func resetForGuestFallback() {
+        forcePlainPath = true
+        enhancer.forceDisable(reason: "guest first-frame fallback")
+        if let vtSession { VTDecompressionSessionInvalidate(vtSession) }
+        vtSession = nil; vtFormat = nil; vtFailed = false
+        formatDescription = nil
+        hasFirstFrame = false
+        loggedFirstFrame = false
+        displayLayer.flushAndRemoveImage()
+        syncLayerVisibility()
+        onLog?("decoder reset — plain path, waiting keyframe")
+    }
     /// Cached SPS/PPS (or VPS/SPS/PPS) as Annex-B, for forwarding
     /// to a guest who joined after the stream started — PS5 IDR
     /// frames do not always repeat parameter sets, and without
@@ -231,7 +271,11 @@ final class VideoSampleDecoder {
     /// dead session and freezes again.
     private func refreshEnhanceConfig() {
         var config = EnhanceConfig.current()
-        if pipActive { config.upscale = "Off"; config.frameGen = "Off" }
+        if pipActive || forcePlainPath || !hasFirstFrame {
+            // Plain path until the first frame actually
+            // displays; enhancer can only black-screen it.
+            config.upscale = "Off"; config.frameGen = "Off"
+        }
         if config != appliedConfig {
             appliedConfig = config
             if let vtSession { VTDecompressionSessionInvalidate(vtSession) }
@@ -294,6 +338,10 @@ final class VideoSampleDecoder {
     }
 
     func reset() {
+        forcePlainPath = false
+        decodedFrames = 0
+        lastEnqueueRejected = false
+        lastDecoderError = 0
         enhancer.reset()
         if let vtSession { VTDecompressionSessionInvalidate(vtSession) }
         vtSession = nil; vtFormat = nil; vtFailed = false
@@ -345,6 +393,8 @@ final class VideoSampleDecoder {
             }
         }
         guard let format = formatDescription, !slices.isEmpty else {
+            lastEnqueueRejected = true
+            lastDecoderError = 1 // no parameter sets/format
             return false  // no parameter sets yet: ask for IDR
         }
         var requestIDR = false
@@ -440,6 +490,8 @@ final class VideoSampleDecoder {
             return false
         }
         displayLayer.enqueue(sample)
+        decodedFrames += 1
+        lastEnqueueRejected = false
         if !hasFirstFrame { hasFirstFrame = true; onFirstFrame?() }
         if !loggedFirstFrame {
             loggedFirstFrame = true
@@ -530,6 +582,8 @@ final class VideoSampleDecoder {
             lastOutputAt = enhancer.lastSubmitAt > 0 ? enhancer.lastSubmitAt : now
             enhancedSinceOutput = 0
             vtConsecutiveFailures = 0
+            decodedFrames += 1
+            lastEnqueueRejected = false
             if !hasFirstFrame { hasFirstFrame = true; onFirstFrame?() }
         } else if enhancedSinceOutput > 90 ||
                     (lastOutputAt > 0 && now - lastOutputAt > 2 && enhancedSinceOutput > 30) {
