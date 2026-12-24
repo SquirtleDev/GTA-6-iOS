@@ -123,7 +123,30 @@ final class NativeChiakiBridge: ChiakiBridge {
         PairedHostStore.save(paired)
     }
 
+    private var lastConsole: PS5Console?
+    private var lastQuality = "1080p60"
+    private var lastHdr = false
+    private var lastCodec = "H.265"
+    func restartStream(h264Fallback: Bool) {
+        guard let console = lastConsole else {
+            requestIDR(); return
+        }
+        onEvent?(.log(h264Fallback
+            ? "first-frame ladder: temporary H.264 fallback "
+                + "(saved codec preference untouched)"
+            : "first-frame ladder: stream restart"))
+        stopStream()
+        Task {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            try? await self.startStream(
+                console: console, quality: self.lastQuality,
+                hdr: h264Fallback ? false : self.lastHdr,
+                codec: h264Fallback ? "H.264" : self.lastCodec)
+        }
+    }
     func startStream(console: PS5Console, quality: String, hdr: Bool, codec: String) async throws {
+        lastConsole = console; lastQuality = quality
+        lastHdr = hdr; lastCodec = codec
         guard let profile = VideoProfile(quality: quality, isPS5: console.isPS5, hdr: hdr, codecName: codec) else {
             throw ChiakiError.unknownQuality(quality)
         }
