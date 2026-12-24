@@ -2,13 +2,14 @@ import Foundation
 import SwiftUI
 import CryptoKit
 import UIKit
+import UserNotifications
 
 // MARK: - Guest relay service (M5 phase 1: signaling/approval/input)
 //
 // See RelayProtocol.swift for the wire design. Host listens on the
 // join-code topic whenever the app is open with a code set, so a guest
 // entering the code actually reaches the host (approval popup).
-// Guest sends a request, host approves/denies, queue max 3, the
+// Guest sends a request, host approves/denies, queue max 10 waiting, the
 // active guest's controller input is injected into the host session.
 // Video+audio relay: MediaRelay (P2P UDP, candidates signaled
 // here). Voice chat is not relayed yet.
@@ -19,7 +20,7 @@ final class RelayService: ObservableObject {
 
     enum HostState: Equatable { case off, connecting, listening, error(String) }
     enum GuestState: Equatable {
-        case idle, connecting, requesting, queued(Int), active, denied, noHost, error(String)
+        case idle, connecting, requesting, queued(Int), readyCheck, active, denied, noHost, error(String)
     }
 
     @Published var hostState: HostState = .off
@@ -49,6 +50,27 @@ final class RelayService: ObservableObject {
     /// Host-granted permission learned from approve (guest UI
     /// hides controls in View-only).
     @Published var guestPermissionGranted: GuestPermission = .control
+    /// Watch on Discord (guest): host's validated Discord stream
+    /// link, learned from approve/host-hello. Nil = host hasn't
+    /// set one (or old host). Queue snapshot names ride along.
+    @Published var hostDiscordWatchURL: URL?
+    @Published var queueActiveName: String?
+    @Published var queueWaitingNames: [String] = []
+    @Published var queueAwayFlags: [Bool] = []
+    /// Turn timer / takeover / preset / notice (guest, from host).
+    @Published var turnEndsAt: Double?
+    @Published var hostTakeoverActive = false
+    @Published var streamPresetLabel: String?
+    @Published var hostNotice: String?
+    @Published var readyBy: Double?
+    /// Persistent queue spot saved on this device (guest).
+    @Published var savedQueueSpot: GuestQueueSpot?
+    /// Input viewer data (host): last accepted guest input state,
+    /// mirrored for the host clean-stream overlay / Host tab.
+    @Published var lastGuestInputState: ControllerState = .idle
+    @Published var lastGuestInputMirrorAt: Date?
+    /// Host-side turn deadline for the active guest.
+    @Published var hostTurnEndsAt: Date?
     /// Set by the app: persist a ban (SettingsStore.banGuest).
     var onBanGuest: ((String, String) -> Void)?
     /// Stable guest identity for the ban list: random UUID kept
@@ -66,6 +88,11 @@ final class RelayService: ObservableObject {
         settingsProvider?().displayNameValue ?? UIDevice.current.name
     }
     private var sessionTimerTask: Task<Void, Never>?
+    private var readyTask: Task<Void, Never>?
+    private var pendingReadyID: String?
+    private var pendingReadyDeadline: Date?
+    private var lastSeenByGuest: [String: Date] = [:]
+    private var awaySweepTask: Task<Void, Never>?
     private var activeSince: Date?
     private var timedGuestID: String?
     private var reconnectTask: Task<Void, Never>?
@@ -82,9 +109,12 @@ final class RelayService: ObservableObject {
     /// MediaRelay.startHost no-ops for the same guest, so calling
     /// this after every queue change never disrupts a live path.
     private func syncHostMedia() {
-        // Active player + queued watchers (view-only) all get
-        // media; input stays gated to the active guest.
-        let ids = ([queue.active].compactMap { $0 } + queue.waiting).map(\.id)
+        // Active player + first 3 queued watchers get media
+        // (view-only); queue spots 4-10 are status + Watch on
+        // Discord only, so a full 10 queue can't tank host upload
+        // with 11 video copies. Input stays gated to active.
+        let ids = ([queue.active].compactMap { $0 }
+                   + Array(queue.waiting.prefix(3))).map(\.id)
         if let hostCode, !ids.isEmpty {
             MediaRelay.shared.syncHostGuests(code: hostCode, guestIDs: ids)
         } else {
@@ -98,13 +128,14 @@ final class RelayService: ObservableObject {
     private func armSessionTimer() {
         sessionTimerTask?.cancel(); sessionTimerTask = nil
         guard let active = queue.active else {
-            activeSince = nil; timedGuestID = nil; return
+            activeSince = nil; timedGuestID = nil; hostTurnEndsAt = nil; return
         }
         if timedGuestID != active.id {
             timedGuestID = active.id; activeSince = Date()
         }
         let minutes = settingsProvider?().sessionTimerMinutes ?? 60
         let deadline = (activeSince ?? Date()).addingTimeInterval(Double(minutes) * 60)
+        hostTurnEndsAt = deadline
         let wait = max(1, deadline.timeIntervalSinceNow)
         let id = active.id
         sessionTimerTask = Task { [weak self] in
@@ -113,6 +144,67 @@ final class RelayService: ObservableObject {
             self.onHostLog?("session timer: \(minutes) min up — auto-kicking \(self.queue.active?.name ?? "guest")")
             self.kick(id: id, force: true)
         }
+    }
+
+    /// Host extends the active turn (Host tab EXTEND +5).
+    func extendTurn(minutes: Int = 5) {
+        guard queue.active != nil else { return }
+        activeSince = (activeSince ?? Date())
+            .addingTimeInterval(Double(minutes) * 60)
+        armSessionTimer()
+        broadcastPositions()
+        onHostLog?("turn extended +\(minutes) min")
+    }
+
+    /// Ready-check: promoted guest has 60 s to tap Ready.
+    /// Input stays gated until they do. Missed = back to front
+    /// of queue (next spot retained, marked away), next promotes.
+    private func startReadyCheck(for guest: RelayGuest) {
+        readyTask?.cancel()
+        pendingReadyID = guest.id
+        pendingReadyDeadline = Date().addingTimeInterval(60)
+        sendApprove(to: guest.id, position: 0)
+        broadcastPositions()
+        let id = guest.id
+        readyTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            guard let self, !Task.isCancelled,
+                  self.pendingReadyID == id,
+                  self.queue.active?.id == id else { return }
+            self.pendingReadyID = nil; self.pendingReadyDeadline = nil
+            self.onHostLog?("ready-check missed by \(guest.name) — skipped, next spot kept")
+            let skippedID = id
+            let promoted = self.queue.requeueActiveToFront()
+            self.onGuestInput?(.idle)
+            // Tell the skipped guest exactly what happened.
+            self.hostClient?.send(RelayMessage(
+                type: "approve", from: self.sessionID, to: skippedID,
+                name: self.displayName,
+                position: self.queue.position(of: skippedID) ?? 1,
+                perm: self.settingsProvider?().guestPermission.rawValue,
+                discordURL: self.hostDiscordURLString,
+                activeName: self.queue.active?.name,
+                queueNames: self.queueSnapshotNames,
+                queueAway: self.queue.waiting.map(\.away),
+                notice: "Skipped — you weren't ready. Next spot kept."))
+            if let promoted { self.startReadyCheck(for: promoted) }
+            self.broadcastPositions()
+            self.syncHostMedia()
+        }
+    }
+
+    private func clearReadyCheck() {
+        readyTask?.cancel(); readyTask = nil
+        pendingReadyID = nil; pendingReadyDeadline = nil
+    }
+
+    /// Guest tapped Ready (guest side).
+    func confirmReady() {
+        guard guestState == .readyCheck else { return }
+        guestClient?.send(RelayMessage(type: "ready", from: sessionID))
+        guestState = .active
+        readyBy = nil
+        hostNotice = nil
     }
 
     private let sessionID = UUID().uuidString
@@ -132,7 +224,34 @@ final class RelayService: ObservableObject {
     private var lastGuestDropLog = Date.distantPast
     private var lastLoggedGuestButtons: UInt32 = 0
 
-    private init() {}
+    private init() {
+        if let d = UserDefaults.standard.data(forKey: Self.spotKey),
+           let spot = try? JSONDecoder().decode(GuestQueueSpot.self, from: d),
+           spot.isFresh {
+            savedQueueSpot = spot
+        }
+    }
+    private static let spotKey = "squirtleRemotePlay.queueSpot"
+    private func saveSpot(position: Int, hostName: String) {
+        guard let guestCode else { return }
+        let spot = GuestQueueSpot(code: guestCode, hostName: hostName,
+                                  displayName: displayName,
+                                  position: position)
+        savedQueueSpot = spot
+        if let d = try? JSONEncoder().encode(spot) {
+            UserDefaults.standard.set(d, forKey: Self.spotKey)
+        }
+    }
+    private func clearSpot() {
+        savedQueueSpot = nil
+        UserDefaults.standard.removeObject(forKey: Self.spotKey)
+    }
+    /// Resume a saved queue spot: rejoin the same host; the host
+    /// reclaims our exact position by stable device UUID.
+    func resumeQueueSpot() {
+        guard let spot = savedQueueSpot, spot.isFresh else { return }
+        join(code: spot.code)
+    }
 
     // MARK: Host
 
@@ -172,9 +291,39 @@ final class RelayService: ObservableObject {
             }
         }
         client.connect()
+        startAwaySweep()
+    }
+
+    /// Guests silent >30 s are marked away (app closed / Discord);
+    /// their spot is kept and reclaim clears away on return.
+    private func startAwaySweep() {
+        awaySweepTask?.cancel()
+        awaySweepTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                guard let self, self.hostClient != nil else { return }
+                var changed = false
+                let ids = ([self.queue.active].compactMap { $0 }
+                           + self.queue.waiting).map(\.id)
+                for id in ids {
+                    let seen = self.lastSeenByGuest[id] ?? .distantPast
+                    let away = Date().timeIntervalSince(seen) > 30
+                    let current = self.queue.active?.id == id
+                        ? (self.queue.active?.away ?? false)
+                        : (self.queue.waiting.first { $0.id == id }?.away ?? false)
+                    if away != current {
+                        self.queue.setAway(id: id, away: away)
+                        changed = true
+                    }
+                }
+                if changed { self.broadcastPositions() }
+            }
+        }
     }
 
     func stopHosting() {
+        awaySweepTask?.cancel(); awaySweepTask = nil
+        clearReadyCheck()
         if let hostClient {
             hostClient.send(RelayMessage(type: "bye", from: sessionID))
             hostClient.disconnect()
@@ -187,10 +336,35 @@ final class RelayService: ObservableObject {
         MediaRelay.shared.stopHost()
     }
 
+    /// Host's Discord watch link, validated + normalized before
+    /// sharing; "" = cleared/not set (guests hide the button).
+    private var hostDiscordURLString: String {
+        DiscordWatchURL.normalizedString(
+            settingsProvider?().discordStreamURL) ?? ""
+    }
+    private var queueSnapshotNames: [String] {
+        queue.waiting.prefix(RelayQueue.maxWaiting)
+            .map { String($0.name.prefix(24)) }
+    }
+
     private func publishHostHello(to: String? = nil) {
         hostClient?.send(RelayMessage(type: "host-hello", from: sessionID, to: to,
                                       name: self.displayName,
-                                         gid: Self.guestDeviceID))
+                                         gid: Self.guestDeviceID,
+                                      discordURL: hostDiscordURLString,
+                                      activeName: queue.active?.name,
+                                      queueNames: queueSnapshotNames,
+                                      queueAway: queue.waiting.map(\.away),
+                                      turnEndsAt: hostTurnEndsAt?.timeIntervalSince1970,
+                                      takeover: settingsProvider?().hostTakeoverOn,
+                                      streamPreset: settingsProvider?().streamPresetValue.rawValue))
+    }
+
+    /// Host changed Discord Stream URL / queue state outside the
+    /// approve path: push fresh state to every known guest.
+    func broadcastHostState() {
+        publishHostHello()
+        broadcastPositions()
     }
 
     private func handleHostMessage(_ msg: RelayMessage) {
@@ -205,6 +379,26 @@ final class RelayService: ObservableObject {
                 hostClient?.send(RelayMessage(type: "deny", from: sessionID,
                                               to: msg.from, name: "Banned by host"))
                 return
+            }
+            lastSeenByGuest[msg.from] = Date()
+            // Persistent spot reclaim: same device, new session
+            // (app was closed) — same position, no re-approval.
+            if queue.hasDevice(deviceID),
+               !queue.isPending(id: msg.from) {
+                if let pos = queue.reclaim(deviceID: deviceID,
+                                           newID: msg.from,
+                                           name: msg.name ?? "Guest") {
+                    lastSeenByGuest[msg.from] = Date()
+                    if pos == 0, pendingReadyID != msg.from {
+                        // Returning active player must ready-check.
+                        if let a = queue.active { startReadyCheck(for: a) }
+                    } else {
+                        sendApprove(to: msg.from, position: pos)
+                    }
+                    broadcastPositions(); syncHostMedia()
+                    publishHostHello(to: msg.from)
+                    return
+                }
             }
             let guest = RelayGuest(id: msg.from, name: msg.name ?? "Guest",
                                    deviceID: deviceID)
@@ -229,8 +423,13 @@ final class RelayService: ObservableObject {
                 logGuestDrop("guest input dropped: no settings")
                 return
             }
-            guard s.guestInput, !s.pauseInput, s.guestPermission == .control else {
-                logGuestDrop("guest input dropped: Guest Input \(s.guestInput ? "on" : "OFF"), Pause \(s.pauseInput ? "ON" : "off"), Permission \(s.guestPermission.rawValue) — check Host tab")
+            guard pendingReadyID != msg.from else {
+                logGuestDrop("guest input dropped: ready-check not confirmed yet")
+                return
+            }
+            guard s.guestInput, !s.pauseInput, !s.hostTakeoverOn,
+                  s.guestPermission == .control else {
+                logGuestDrop("guest input dropped: Guest Input \(s.guestInput ? "on" : "OFF"), Pause \(s.pauseInput ? "ON" : "off"), Takeover \(s.hostTakeoverOn ? "ON" : "off"), Permission \(s.guestPermission.rawValue) — check Host tab")
                 return
             }
             let state = ControllerState(
@@ -244,6 +443,9 @@ final class RelayService: ObservableObject {
                            blockOptions: s.blockOptionsButton,
                            blockShare: s.blockCaptureButton)
             onGuestInput?(state)
+            lastGuestInputState = state          // input viewer mirror
+            lastGuestInputMirrorAt = Date()
+            lastSeenByGuest[msg.from] = Date()
             lastGuestInputAt = Date()
             guestInputCount += 1
             // Stream-log proof guest input is arriving + injected:
@@ -260,11 +462,25 @@ final class RelayService: ObservableObject {
                 id: msg.from,
                 autoPromote: settingsProvider?().autoNextGuest ?? true)
             if promoted != nil || queue.active == nil { onGuestInput?(.idle) }
+            if let promoted { startReadyCheck(for: promoted) }
             broadcastPositions()
             syncHostMedia()
+        case "ready":
+            if pendingReadyID == msg.from, queue.active?.id == msg.from {
+                clearReadyCheck()
+                activeSince = nil; timedGuestID = nil
+                armSessionTimer()
+                sendApprove(to: msg.from, position: 0)
+                broadcastPositions(); syncHostMedia()
+                onHostLog?("ready-check passed — guest has control")
+            }
         case "media-candidates", "idr-request":
             onMediaSignal?(msg, true)
         case "ping":
+            lastSeenByGuest[msg.from] = Date()
+            if queue.active?.id == msg.from || queue.waiting.contains(where: { $0.id == msg.from }) {
+                queue.setAway(id: msg.from, away: false)
+            }
             hostClient?.send(RelayMessage(type: "pong", from: sessionID, to: msg.from, ts: msg.ts))
         default: break
         }
@@ -307,7 +523,7 @@ final class RelayService: ObservableObject {
         guard let next = queue.promoteNext() else { return }
         activeSince = nil
         onHostLog?("guest \(next.name) promoted by host")
-        sendApprove(to: next.id, position: 0)
+        startReadyCheck(for: next)
         broadcastPositions()
         syncHostMedia()
     }
@@ -326,9 +542,11 @@ final class RelayService: ObservableObject {
         }
         activeSince = nil
         hostClient?.send(RelayMessage(type: "deny", from: sessionID, to: id, name: "Removed by host"))
-        _ = queue.remove(id: id,
+        if pendingReadyID == id { clearReadyCheck() }
+        let promoted = queue.remove(id: id,
                          autoPromote: settingsProvider?().autoNextGuest ?? true)
         onGuestInput?(.idle)
+        if let promoted { startReadyCheck(for: promoted) }
         broadcastPositions()
         syncHostMedia()
     }
@@ -342,9 +560,11 @@ final class RelayService: ObservableObject {
         hostClient?.send(RelayMessage(type: "deny", from: sessionID,
                                       to: guest.id, name: "Banned by host"))
         queue.deny(id: guest.id)
-        _ = queue.remove(id: guest.id,
+        if pendingReadyID == guest.id { clearReadyCheck() }
+        let promoted = queue.remove(id: guest.id,
                          autoPromote: settingsProvider?().autoNextGuest ?? true)
         onGuestInput?(.idle)
+        if let promoted { startReadyCheck(for: promoted) }
         broadcastPositions()
         syncHostMedia()
     }
@@ -354,7 +574,17 @@ final class RelayService: ObservableObject {
         hostClient?.send(RelayMessage(type: "approve", from: sessionID, to: id,
                                       name: self.displayName, position: position,
                                       perm: s?.guestPermission.rawValue,
-                                      lowLat: s?.lowLatencyMode))
+                                      lowLat: s?.lowLatencyMode,
+                                      discordURL: hostDiscordURLString,
+                                      activeName: queue.active?.name,
+                                      queueNames: queueSnapshotNames,
+                                      queueAway: queue.waiting.map(\.away),
+                                      turnEndsAt: hostTurnEndsAt?.timeIntervalSince1970,
+                                      takeover: s?.hostTakeoverOn,
+                                      streamPreset: s?.streamPresetValue.rawValue,
+                                      readyBy: pendingReadyID == id
+                                          ? pendingReadyDeadline?.timeIntervalSince1970
+                                          : nil))
     }
 
     private func broadcastPositions() {
@@ -383,6 +613,8 @@ final class RelayService: ObservableObject {
         guestIntentionalExit = false
         guestCode = code
         guestState = .connecting
+        UNUserNotificationCenter.current()
+            .requestAuthorization(options: [.alert, .sound]) { _, _ in }
         let client = MQTTClient(code: code, sessionID: sessionID + "-g",
                                 qosMarking: settingsProvider?().qosMarkingOn ?? true)
         guestClient = client
@@ -437,6 +669,9 @@ final class RelayService: ObservableObject {
         guestState = .idle
         guestLatencyMs = nil
         hostSessionID = nil
+        hostDiscordWatchURL = nil
+        queueActiveName = nil
+        queueWaitingNames = []
         MediaRelay.shared.stopGuest()
     }
 
@@ -462,6 +697,24 @@ final class RelayService: ObservableObject {
         }
     }
 
+    private func applyHostWatchState(_ msg: RelayMessage) {
+        // nil = old host that doesn't send it (keep current);
+        // "" = host cleared it; anything else must validate.
+        if let d = msg.discordURL {
+            hostDiscordWatchURL = DiscordWatchURL.validated(d)
+        }
+        if let names = msg.queueNames {
+            queueWaitingNames = Array(names.prefix(RelayQueue.maxWaiting))
+            queueActiveName = msg.activeName
+            queueAwayFlags = Array((msg.queueAway ?? [])
+                .prefix(RelayQueue.maxWaiting))
+        }
+        if let ends = msg.turnEndsAt { turnEndsAt = ends }
+        if let takeover = msg.takeover { hostTakeoverActive = takeover }
+        if let preset = msg.streamPreset { streamPresetLabel = preset }
+        if let notice = msg.notice { hostNotice = notice }
+    }
+
     private func handleGuestMessage(_ msg: RelayMessage) {
         guard msg.from != sessionID else { return }
         if let to = msg.to, to != sessionID { return }
@@ -469,10 +722,21 @@ final class RelayService: ObservableObject {
         case "approve":
             guestTimeoutTask?.cancel()
             hostSessionID = msg.from
-            guestState = (msg.position ?? 0) == 0 ? .active : .queued(msg.position ?? 1)
+            let pos = msg.position ?? 0
+            if pos == 0, let ready = msg.readyBy,
+               ready > Date().timeIntervalSince1970 {
+                guestState = .readyCheck
+                readyBy = ready
+                notifyReadyCheck()
+            } else {
+                guestState = pos == 0 ? .active : .queued(pos)
+                readyBy = nil
+            }
+            saveSpot(position: pos, hostName: msg.name ?? "Host")
             if let perm = msg.perm {
                 guestPermissionGranted = perm == "View" ? .view : .control
             }
+            applyHostWatchState(msg)
             reconnectAttempts = 0
             startGuestHeartbeat()
             // Queue watch: queued guests receive video/audio
@@ -482,6 +746,7 @@ final class RelayService: ObservableObject {
             }
         case "host-hello":
             hostSessionID = msg.from
+            applyHostWatchState(msg)
         case "media-candidates":
             onMediaSignal?(msg, false)
         case "deny":
@@ -491,6 +756,10 @@ final class RelayService: ObservableObject {
             guestHeartbeatTask?.cancel(); guestHeartbeatTask = nil
             guestState = msg.name == "Banned by host"
                 ? .error("Banned by host") : .denied
+            hostDiscordWatchURL = nil
+            queueActiveName = nil
+            queueWaitingNames = []
+            clearSpot()
             MediaRelay.shared.stopGuest()
         case "bye":
             if guestState == .active || guestState == .requesting
@@ -569,6 +838,22 @@ final class RelayService: ObservableObject {
 
     var isQueued: Bool { if case .queued = guestState { return true }; return false }
 
+    /// Back from Discord (or any backgrounding): re-ask the host
+    /// for our position + Watch on Discord state right away
+    /// instead of waiting for the 10 s heartbeat. Queue/session
+    /// state is untouched — this only refreshes it.
+    func resyncGuest() {
+        guard guestClient != nil,
+              guestState == .active || guestState == .readyCheck || isQueued
+        else { return }
+        guestClient?.send(RelayMessage(type: "guest-request", from: sessionID,
+                                       name: displayName,
+                                       gid: Self.guestDeviceID))
+        guestClient?.send(RelayMessage(type: "ping", from: sessionID,
+                                       ts: Date().timeIntervalSince1970),
+                          droppable: true)
+    }
+
     /// Reconnect Auto-Resume: dropped guest session (host bye /
     /// no answer) rejoins the same code with backoff, max 5.
     /// Explicit leave/deny never reconnects.
@@ -589,6 +874,19 @@ final class RelayService: ObservableObject {
         }
     }
 
+    /// Local alert when our turn arrives. iOS only delivers this
+    /// if notifications are allowed; the in-app Ready prompt is
+    /// the primary path (no push server exists).
+    private func notifyReadyCheck() {
+        let content = UNMutableNotificationContent()
+        content.title = "Your turn!"
+        content.body = "Tap Ready in Squirtle Remote Play within 60 seconds to claim control."
+        content.sound = .default
+        let req = UNNotificationRequest(
+            identifier: "squirtle.readyCheck", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req)
+    }
+
     var guestStatusText: String {
         switch guestState {
         case .idle: return "Idle"
@@ -597,6 +895,7 @@ final class RelayService: ObservableObject {
             return fastestBroker.map { "Waiting for host… (via \($0), racing brokers)" }
                 ?? "Waiting for host…"
         case .queued(let p): return "Queued #\(p)"
+        case .readyCheck: return "Your turn — tap Ready!"
         case .active: return "Connected — you have control"
         case .denied: return "Host declined"
         case .noHost: return "No host answered"
