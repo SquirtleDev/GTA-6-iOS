@@ -41,8 +41,34 @@ enum StreamQualityPreset: String, CaseIterable {
     }
 }
 
-/// Turn timer math (guest countdown + last-minute warning).
+/// Turn timer math (guest countdown + last-minute warning) and
+/// the host's typed session-timer minutes. There is no 0/off
+/// state: the timer always auto-kicks, so minutes are 1...1440
+/// (24 h). Presets stay as quick picks; typing any value in
+/// range works too. Pure logic, tested in the join-code harness.
 enum TurnTimer {
+    static let presets = [15, 30, 60, 120]
+    static let minutesRange = 1...1440
+
+    /// Typed minutes -> value, or nil for empty/invalid/overflow.
+    /// Digits only (surrounding whitespace ok, leading zeros ok);
+    /// "0", "1441", "-5", "1.5", "60 min" and huge digit strings
+    /// are all rejected without ever overflowing Int.
+    static func parseMinutes(_ text: String) -> Int? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty,
+              t.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        let significant = t.drop(while: { $0 == "0" })
+        guard significant.count <= 4, let value = Int(significant),
+              minutesRange.contains(value) else { return nil }
+        return value
+    }
+
+    /// Saved/preset minutes forced into range (old saves, cycles).
+    static func validatedMinutes(_ minutes: Int) -> Int {
+        min(max(minutes, minutesRange.lowerBound), minutesRange.upperBound)
+    }
+
     static func remaining(endsAt: Double?, now: Double) -> Int? {
         guard let endsAt else { return nil }
         return max(0, Int(endsAt - now))
