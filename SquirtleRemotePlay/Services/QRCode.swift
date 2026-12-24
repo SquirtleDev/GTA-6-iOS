@@ -9,20 +9,20 @@ import UIKit
 /// Payload is a deep link so the iPhone Camera app can open
 /// the app with the code too: squirtle-remoteplay://join?code=
 enum JoinQR {
+    /// Payload carries the canonical code (digits only, never the
+    /// grouped display form). Pure logic lives in JoinCode so the
+    /// Linux harness can test it.
     static func payload(code: String) -> String {
-        "squirtle-remoteplay://join?code=\(code)"
+        JoinCode.qrPayload(code: code)
     }
-    /// Accepts our deep link, a bare 8-digit code, or any text
-    /// containing code=<8 digits>. Nil = not a join QR.
+    /// Accepts our deep link, a bare/grouped 8-digit code, a legacy
+    /// SQRT-XXXXXX code, or any text containing code=<code>.
+    /// Returns the canonical code; nil = not a join QR.
     static func parse(_ text: String) -> String? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.count == 8, trimmed.allSatisfy(\.isNumber) { return trimmed }
-        guard let range = trimmed.range(of: "code=") else { return nil }
-        let digits = trimmed[range.upperBound...].prefix { $0.isNumber }
-        return digits.count == 8 ? String(digits) : nil
+        JoinCode.parseQRPayload(text)
     }
     static func image(code: String, size: CGFloat = 240) -> UIImage? {
-        guard !code.isEmpty,
+        guard JoinCode.canonicalize(code) != nil,
               let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
         filter.setValue(Data(payload(code: code).utf8), forKey: "inputMessage")
         filter.setValue("M", forKey: "inputCorrectionLevel")
