@@ -436,6 +436,9 @@ private struct CoversModifier: ViewModifier {
     var store: SettingsStore
     var relay: RelayService
     func body(content: Content) -> some View {
+        covers2(covers1(content))
+    }
+    private func covers1(_ content: Content) -> some View {
         content
         .fullScreenCover(isPresented: $showGuestControl) {
             GuestControlView().environmentObject(store)
@@ -458,6 +461,9 @@ private struct CoversModifier: ViewModifier {
                 relay.join(code: code)
             }
         }
+    }
+    private func covers2(_ content: some View) -> some View {
+        content
         .fullScreenCover(isPresented: $showTouchEditor) {
             TouchEditorView().environmentObject(store)
         }
@@ -566,9 +572,9 @@ private struct ChangesModifier: ViewModifier {
     var relay: RelayService
     var scenePhase: ScenePhase
     func body(content: Content) -> some View {
-        changes1(changes2(content))
+        changes1c(changes1b(changes1a(changes2b(changes2a(content)))))
     }
-    private func changes2(_ content: Content) -> some View {
+    private func changes2a(_ content: Content) -> some View {
         content
         .onChange(of: store.s.joinCode) { _, code in
             if !code.isEmpty { relay.startHosting(code: code) }
@@ -584,6 +590,9 @@ private struct ChangesModifier: ViewModifier {
                 MediaRelay.shared.clearGuestTriggers()
             }
         }
+    }
+    private func changes2b(_ content: some View) -> some View {
+        content
         // Typed/preset session timer applies to the active turn
         // immediately (guest countdown updates via turnEndsAt).
         .onChange(of: store.s.sessionTimerMinutes) { _, _ in
@@ -598,12 +607,15 @@ private struct ChangesModifier: ViewModifier {
             }
         }
     }
-    private func changes1(_ content: some View) -> some View {
+    private func changes1a(_ content: some View) -> some View {
         content
         .onChange(of: store.s.voiceChat) { _, _ in MediaRelay.shared.refreshVoice() }
         .onChange(of: store.micEnabled) { _, _ in MediaRelay.shared.refreshVoice() }
         .onChange(of: store.s.micVolume) { _, _ in MediaRelay.shared.refreshVoice() }
         .onChange(of: store.s.microphone) { _, _ in MediaRelay.shared.refreshVoice() }
+    }
+    private func changes1b(_ content: some View) -> some View {
+        content
         .onChange(of: scenePhase) { _, phase in
             // Background Hosting: keep relay/media alive in
             // background (audio background mode + bg task).
@@ -625,6 +637,9 @@ private struct ChangesModifier: ViewModifier {
                 showStream = true
             }
         }
+    }
+    private func changes1c(_ content: some View) -> some View {
+        content
         .modifier(CoversModifier(
             showGuestControl: $showGuestControl,
             popup: $popup, tab: $tab,
