@@ -21,6 +21,8 @@ struct PopupView: View {
     @FocusState private var psnFocused: Bool
     @State private var nameText = ""
     @FocusState private var nameFocused: Bool
+    @State private var discordText = ""
+    @FocusState private var discordFocused: Bool
 
     init(kind: Popup) {
         self.kind = kind
@@ -65,6 +67,22 @@ struct PopupView: View {
                             .onChange(of: nameText) { _, v in
                                 nameText = String(v.prefix(24))
                             }
+                    }
+                    if kind == .discordStream {
+                        TextField("https://discord.com/channels/…/…", text: $discordText)
+                            .font(s.f(17)).foregroundStyle(.white)
+                            .autocorrectionDisabled().textInputAutocapitalization(.never)
+                            .keyboardType(.URL)
+                            .focused($discordFocused)
+                            .padding(.horizontal, s.w(12))
+                            .frame(width: s.w(560), height: s.h(44))
+                            .background(Color.black.opacity(0.35))
+                            .overlay(Rectangle().stroke(Theme.pink.opacity(0.7), lineWidth: 1))
+                        Text("In Discord: right-click / long-press your voice channel › Copy Link. Invite link (discord.gg/…) works as fallback. Leave blank + SAVE to clear.")
+                            .font(s.f(15, .regular)).foregroundStyle(Theme.lavender)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(width: s.w(560), alignment: .leading)
+                            .padding(.top, s.h(10))
                     }
                     if kind == .banList {
                         if store.s.bannedGuestList.isEmpty {
@@ -187,6 +205,10 @@ struct PopupView: View {
                 nameText = store.s.displayName ?? ""
                 nameFocused = true
             }
+            if kind == .discordStream {
+                discordText = store.s.discordStreamURL ?? ""
+                discordFocused = true
+            }
         }
         .onDisappear { MenuControllerNav.shared.popupHandler = nil }
         .fullScreenCover(isPresented: $showPSNWeb) {
@@ -202,7 +224,7 @@ struct PopupView: View {
     private var topSpace: CGFloat {
         switch kind {
         case .pairing: return 30
-        case .joinCode, .displayName, .banList, .qrScan: return 92
+        case .joinCode, .displayName, .banList, .qrScan, .discordStream: return 92
         case .guestRequest, .sessionEnded, .timesUp: return 238
         }
     }
@@ -212,6 +234,7 @@ struct PopupView: View {
         case .joinCode: return "ENTER JOIN CODE"
         case .displayName: return "DISPLAY NAME"
         case .banList: return "BAN LIST"
+        case .discordStream: return "DISCORD STREAM"
         case .qrScan: return "SCAN QR CODE"
         case .guestRequest: return "GUEST REQUEST"
         case .sessionEnded: return "SESSION ENDED"
@@ -231,6 +254,9 @@ struct PopupView: View {
                     "Leave blank to use this iPhone's name."]
         case .banList:
             return ["Banned guests are denied before the approval popup ever shows. Unban to let them request again."]
+        case .discordStream:
+            return ["Queued guests tap Watch on Discord and land in your voice channel to watch your Go Live while they wait.",
+                    "Only discord.com channel links or discord.gg invites. Never put your join code in this link."]
         case .qrScan:
             return ["Point the camera at the host's QR code."]
         case .guestRequest:
@@ -257,7 +283,7 @@ struct PopupView: View {
         case .joinCode:
             FooterPrompt(label: "JOIN", symbol: "✕", s: s) { confirm() }
             FooterPrompt(label: "CANCEL", symbol: "○", s: s) { cancel() }
-        case .displayName:
+        case .displayName, .discordStream:
             FooterPrompt(label: "SAVE", symbol: "✕", s: s) { confirm() }
             FooterPrompt(label: "CANCEL", symbol: "○", s: s) { cancel() }
         case .banList, .qrScan:
@@ -450,6 +476,27 @@ struct PopupView: View {
             let name = nameText.trimmingCharacters(in: .whitespaces)
             store.s.displayName = name.isEmpty ? nil : name
             dismiss()
+        case .discordStream:
+            let raw = discordText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if raw.isEmpty {
+                store.s.discordStreamURL = nil
+                RelayService.shared.broadcastHostState()
+                MenuSounds.shared.play(.popupYes)
+                dismiss()
+            } else if let valid = DiscordWatchURL.normalizedString(raw) {
+                // Never share a link containing the join code.
+                if !store.s.joinCode.isEmpty, valid.contains(store.s.joinCode) {
+                    fail("BAD LINK", "That link contains your join code. Use the voice channel link only.")
+                    return
+                }
+                store.s.discordStreamURL = valid
+                RelayService.shared.broadcastHostState()
+                MenuSounds.shared.play(.popupYes)
+                dismiss()
+            } else {
+                fail("BAD LINK", "Use https://discord.com/channels/…/… or https://discord.gg/… only.")
+                discordFocused = true
+            }
         default:
             MenuSounds.shared.play(.popupYes)
             dismiss()
