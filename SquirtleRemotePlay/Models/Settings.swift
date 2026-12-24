@@ -150,7 +150,7 @@ struct BannedGuest: Codable, Equatable, Identifiable {
 }
 
 /// Simulator screenshot seed: `-SRPScreen <name>` launch argument opens a
-/// screen with the approved-preview example state (join code SQRT-7K2P,
+/// screen with the approved-preview example state (join code 4829-1357,
 /// queue watch, guest request, code digits 482) so IPA-Test-Lab can
 /// screenshot every tab/popup/editor and compare against the previews.
 /// Normal launches never fake a session.
@@ -174,7 +174,7 @@ enum PreviewSeed {
         if PreviewSeed.enabled {
             var v = AppSettings()
             v.paired = true
-            v.joinCode = "SQRT-7K2P"
+            v.joinCode = JoinCode.previewSeed
             s = v
         } else if let d = UserDefaults.standard.data(forKey: key),
            var v = try? JSONDecoder().decode(AppSettings.self, from: d) {
@@ -206,6 +206,29 @@ enum PreviewSeed {
                 v.upscaleMetalFXDefault = true
             }
             v.maxGuestsQueue = RelayQueue.maxWaiting
+            // Numeric join codes: a saved grouped code canonicalizes
+            // to the same digits; a legacy SQRT-XXXXXX or invalid
+            // host code is regenerated numeric (old code dies).
+            // Empty stays empty (Generate flow unchanged).
+            if !v.joinCode.isEmpty {
+                if let code = JoinCode.canonicalize(v.joinCode),
+                   JoinCode.isNumeric(code) {
+                    v.joinCode = code
+                } else {
+                    v.joinCode = JoinCode.generate()
+                }
+            }
+            v.sessionTimerMinutes =
+                TurnTimer.validatedMinutes(v.sessionTimerMinutes)
+            // Saved guest code: store canonical (legacy kept for
+            // transition joins); drop anything unparseable.
+            if let saved = UserDefaults.standard.string(forKey: "guestJoinCode") {
+                if let code = JoinCode.canonicalize(saved) {
+                    UserDefaults.standard.set(code, forKey: "guestJoinCode")
+                } else {
+                    UserDefaults.standard.removeObject(forKey: "guestJoinCode")
+                }
+            }
             s = v
         }
         else { s = AppSettings() }
@@ -214,8 +237,10 @@ enum PreviewSeed {
         if let d = try? JSONEncoder().encode(s) { UserDefaults.standard.set(d, forKey: key) }
     }
     /// Join codes never expire; refreshing instantly invalidates the old code.
+    /// New codes are 8 digits (CSPRNG, leading zeros kept), stored
+    /// canonical and shown grouped 1234-5678 (see JoinCode).
     func refreshJoinCode() {
-        s.joinCode = String((0..<8).map { _ in Character(String(Int.random(in: 0...9))) })
+        s.joinCode = JoinCode.generate()
     }
     func banGuest(id: String, name: String) {
         var list = s.bannedGuestList
