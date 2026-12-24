@@ -10,6 +10,12 @@ world join with a code and control your session while you watch on the PS5 TV.
   one virtual controller. View or Control permission, queue of 3 fixed,
   queue-watch (view only) while waiting, auto next guest, session timer.
 - Join codes **never expire** — refreshing instantly invalidates the old code.
+  Codes are 8 digits, shown grouped (`1234-5678`); guests can type or paste
+  them grouped, spaced, or plain, scan the Host-tab QR, or paste a legacy
+  `SQRT-XXXXXX` code from an old dashboard host during the transition.
+- Session timer minutes can be **typed** on the Host tab (1–1440) or picked
+  from the 15/30/60/120 presets; a change applies to the active turn's
+  countdown immediately.
 - Blocked PlayStation / Options / Capture buttons are **hidden from the
   guest entirely**, not just disabled.
 - Active GTA 6 gameplay is never blocked or obscured by overlays.
