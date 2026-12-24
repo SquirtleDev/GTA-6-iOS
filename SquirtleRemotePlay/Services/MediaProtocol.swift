@@ -51,6 +51,8 @@ enum MediaPacket {
     static let fec: UInt8 = 6
     static let voice: UInt8 = 7  // PCM16 mono 16k, both directions
     static let rumble: UInt8 = 8  // host -> guest game vibration L/R 0...255
+    static let diag: UInt8 = 9    // guest -> host first-frame diagnostics
+    static let reset: UInt8 = 10  // host -> guest decoder reset/plain path
     /// FEC group: 1 XOR parity packet per 8 data fragments
     /// (~12.5% overhead, recovers any single loss per group —
     /// a lost fragment otherwise kills the whole frame, and a
@@ -71,22 +73,76 @@ enum MediaPacket {
         return d
     }
     static func idrPacket() -> Data { Data([idrRequest]) }
+    static func resetPacket() -> Data { Data([reset, 1]) }
+
+    /// First-frame diagnostics, guest -> host (v1.45).
+    /// Layout mirrors dashboard FirstFrameLadder.parseDiag:
+    /// type, version, stage, codec, flags, fragments BE32,
+    /// released BE32, decoded BE32, partials BE16,
+    /// missing BE16, paramsMask, enhancerActive,
+    /// lastError BE16. Old hosts ignore unknown types.
+    static func diagPacket(stage: Int, codec: Int,
+                           hasFirstFrame: Bool,
+                           decoderRejected: Bool,
+                           fragments: Int, released: Int,
+                           decoded: Int, partials: Int,
+                           missing: Int, paramsMask: Int,
+                           enhancerActive: Bool,
+                           lastError: Int) -> Data {
+        var d = Data([diag, 1, UInt8(clamping: stage),
+                      UInt8(clamping: codec),
+                      (hasFirstFrame ? 1 : 0)
+                          | (decoderRejected ? 2 : 0)])
+        d.appendBE(UInt32(clamping: fragments))
+        d.appendBE(UInt32(clamping: released))
+        d.appendBE(UInt32(clamping: decoded))
+        d.appendBE(UInt16(clamping: partials))
+        d.appendBE(UInt16(clamping: missing))
+        d.append(UInt8(clamping: paramsMask))
+        d.append(enhancerActive ? 1 : 0)
+        d.appendBE(UInt16(clamping: lastError))
+        return d
+    }
+    struct DiagPacket: Equatable {
+        var stage: Int; var codec: Int; var flags: Int
+        var fragments: Int; var released: Int; var decoded: Int
+        var partials: Int; var missing: Int
+        var paramsMask: Int; var enhancerActive: Bool
+        var lastError: Int
+        var hasFirstFrame: Bool { flags & 1 != 0 }
+    }
+    static func parseDiag(_ d: Data) -> DiagPacket? {
+        guard d.count >= 25, d[d.startIndex] == diag else { return nil }
+        let b = [UInt8](d)
+        return DiagPacket(
+            stage: Int(b[2]), codec: Int(b[3]), flags: Int(b[4]),
+            fragments: Int(readBE32(b, 5)),
+            released: Int(readBE32(b, 9)),
+            decoded: Int(readBE32(b, 13)),
+            partials: Int(readBE16(b, 17)),
+            missing: Int(readBE16(b, 19)),
+            paramsMask: Int(b[21]),
+            enhancerActive: b[22] != 0,
+            lastError: Int(readBE16(b, 23)))
+    }
 
     /// Split one Annex-B access unit into video datagrams.
     static func fragmentVideo(au: Data, codec: Int, keyframe: Bool,
                               frameID: UInt32, ptsMs: UInt32,
-                              fecEnabled: Bool = false) -> [Data] {
-        let count = max(1, (au.count + fragmentPayload - 1) / fragmentPayload)
+                              fecEnabled: Bool = false,
+                              payloadSize: Int = fragmentPayload) -> [Data] {
+        let payloadSize = max(200, min(fragmentPayload, payloadSize))
+        let count = max(1, (au.count + payloadSize - 1) / payloadSize)
         var out: [Data] = []
         out.reserveCapacity(count + (fecEnabled ? count / fecGroupSize + 1 : 0))
         func payload(_ i: Int) -> Data {
-            let start = au.startIndex + i * fragmentPayload
-            let end = min(au.endIndex, start + fragmentPayload)
+            let start = au.startIndex + i * payloadSize
+            let end = min(au.endIndex, start + payloadSize)
             return end > start ? au[start..<end] : Data()
         }
         for i in 0..<count {
             var d = Data()
-            d.reserveCapacity(15 + fragmentPayload)
+            d.reserveCapacity(15 + payloadSize)
             d.append(video)
             d.append(UInt8(clamping: codec))
             d.append(keyframe ? 1 : 0)
@@ -215,6 +271,9 @@ enum MediaPacket {
     static func readBE16(_ b: [UInt8], _ o: Int) -> UInt16 {
         UInt16(b[o]) << 8 | UInt16(b[o + 1])
     }
+    static func readBE64(_ b: [UInt8], _ o: Int) -> UInt64 {
+        (UInt64(readBE32(b, o)) << 32) | UInt64(readBE32(b, o + 4))
+    }
     static func readBE32(_ b: [UInt8], _ o: Int) -> UInt32 {
         UInt32(b[o]) << 24 | UInt32(b[o + 1]) << 16 | UInt32(b[o + 2]) << 8 | UInt32(b[o + 3])
     }
@@ -304,16 +363,38 @@ final class AUReassembler {
     /// Jitter buffer: wait longer for late/reordered fragments
     /// before skipping the head frame (guest setting, default on).
     var jitterBuffer = true
+    /// Called for every complete AU, even one dropped while
+    /// awaiting a keyframe, so the decoder can cache any
+    /// parameter sets it carries (v1.45 audit P0).
+    var onCompleteAU: ((Data, Int) -> Void)?
     private var headWait: Double { jitterBuffer ? 0.35 : 0.12 }
     private var partials: [UInt32: Partial] = [:]
     private var nextExpected: UInt32?     // next frameID to release
     private var awaitingKeyframe = true
     private(set) var framesReleased = 0
     private(set) var framesDropped = 0
+    private(set) var fragmentsReceived = 0
+    private(set) var fecReceived = 0
+    private(set) var lastFrameID: UInt32 = 0
+    private(set) var lastCodec = -1
     var needsKeyframe: Bool { awaitingKeyframe }
+    var partialCount: Int { partials.count }
+    var missingHeadFragments: Int {
+        guard let next = nextExpected,
+              let p = partials[next] else { return 0 }
+        return max(0, p.count - p.parts.count)
+    }
+    var diagnosticStage: Int {
+        if framesReleased > 0 { return 4 }
+        if partials.isEmpty { return fragmentsReceived == 0 ? 0 : 1 }
+        return missingHeadFragments > 0 ? 2 : 3
+    }
 
     func reset() {
         partials = [:]; nextExpected = nil; awaitingKeyframe = true
+        framesReleased = 0; framesDropped = 0
+        fragmentsReceived = 0; fecReceived = 0
+        lastFrameID = 0; lastCodec = -1
     }
     /// Decoder rejected what we released (e.g. no parameter sets):
     /// drop P-frames and keep asking for a keyframe again.
@@ -321,12 +402,20 @@ final class AUReassembler {
 
     /// Feed one fragment; returns AUs ready to decode, in order.
     func feed(_ f: MediaPacket.VideoFragment, now: Double) -> [Frame] {
+        fragmentsReceived += 1
+        lastFrameID = f.frameID; lastCodec = f.codec
         if nextExpected == nil { nextExpected = f.frameID }
         // Too old (already released/skipped): ignore.
         if let next = nextExpected, f.frameID < next { return [] }
+        guard f.count > 0, f.count <= 4096, f.index >= 0,
+              f.index < f.count, f.codec >= 0, f.codec <= 2,
+              f.payload.count <= MediaPacket.fragmentPayload else { return [] }
         var p = partials[f.frameID] ?? Partial(codec: f.codec, keyframe: f.keyframe,
                                                count: f.count, firstSeen: now)
-        if p.count == f.count, f.index < f.count { p.parts[f.index] = f.payload }
+        if p.count == f.count, p.codec == f.codec,
+           p.keyframe == f.keyframe {
+            p.parts[f.index] = f.payload
+        }
         partials[f.frameID] = p
         recover(frameID: f.frameID)
         return drain(now: now)
@@ -335,11 +424,21 @@ final class AUReassembler {
     /// Feed one FEC parity packet; reconstructs a single missing
     /// fragment in its group when possible.
     func feedFEC(_ f: MediaPacket.FECPacket, now: Double) -> [Frame] {
+        fecReceived += 1
+        lastFrameID = f.frameID; lastCodec = f.codec
         if nextExpected == nil { nextExpected = f.frameID }
         if let next = nextExpected, f.frameID < next { return [] }
+        guard f.totalCount > 0, f.totalCount <= 4096,
+              f.groupCount > 0,
+              f.groupCount <= MediaPacket.fecGroupSize,
+              f.lengths.count == f.groupCount,
+              f.parity.count <= MediaPacket.fragmentPayload else { return [] }
         var p = partials[f.frameID] ?? Partial(codec: f.codec, keyframe: f.keyframe,
                                                count: f.totalCount, firstSeen: now)
-        if p.count == f.totalCount { p.parity[f.groupIndex] = f }
+        if p.count == f.totalCount, p.codec == f.codec,
+           p.keyframe == f.keyframe {
+            p.parity[f.groupIndex] = f
+        }
         partials[f.frameID] = p
         recover(frameID: f.frameID)
         return drain(now: now)
@@ -377,6 +476,7 @@ final class AUReassembler {
             if let p = partials[next], p.complete {
                 partials[next] = nil
                 next &+= 1
+                onCompleteAU?(p.assembled, p.codec)
                 if awaitingKeyframe, !p.keyframe {
                     framesDropped += 1
                     continue
@@ -392,7 +492,28 @@ final class AUReassembler {
             // buffer is growing unboundedly behind it.
             let laterComplete = partials.contains { $0.key > next && $0.value.complete }
             let headStale = partials[next].map { now - $0.firstSeen > headWait } ?? laterComplete
-            if laterComplete, headStale || partials.count > 24 {
+            // Jump straight to the newest complete keyframe
+            // already buffered instead of walking P-frames.
+            if awaitingKeyframe, headStale,
+               let kf = partials.filter({ $0.key > next
+                       && $0.value.complete && $0.value.keyframe })
+                   .keys.max() {
+                for id in partials.keys where id < kf {
+                    if let p = partials[id], p.complete {
+                        onCompleteAU?(p.assembled, p.codec)
+                    }
+                    partials[id] = nil
+                    framesDropped += 1
+                }
+                next = kf
+                continue
+            }
+            if (laterComplete && headStale) || partials.count > 24
+                || (headStale && partials[next] != nil
+                    && now - (partials[next]?.firstSeen ?? now)
+                        > max(headWait * 4, 1.0)) {
+                // Tick-expire an incomplete head even when no
+                // later frame is complete (v1.45 audit P0).
                 partials[next] = nil
                 framesDropped += 1
                 awaitingKeyframe = true
