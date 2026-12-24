@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum Tab: String, CaseIterable {
     case guest = "GUEST", video = "VIDEO", controller = "CONTROLLER"
@@ -234,7 +235,9 @@ struct ContentView: View {
         switch tab {
         case .video, .audio, .controller, .controls: restoreDefault()
         case .host:
-            UIPasteboard.general.string = JoinCode.display(store.s.joinCode)
+            let code: String = store.s.joinCode
+            let text: String = JoinCode.display(code)
+            UIPasteboard.general.string = text
             MenuSounds.shared.play(.select)
         case .guest: break
         }
@@ -299,7 +302,9 @@ struct ContentView: View {
                 store.refreshJoinCode(); MenuSounds.shared.play(.select)
             }
             FooterPrompt(label: "COPY CODE", symbol: "□", s: s) {
-                UIPasteboard.general.string = JoinCode.display(store.s.joinCode)
+                let code: String = store.s.joinCode
+                let text: String = JoinCode.display(code)
+                UIPasteboard.general.string = text
                 MenuSounds.shared.play(.select)
             }
             FooterPrompt(label: "BACK", symbol: "○", s: s) { back() }
