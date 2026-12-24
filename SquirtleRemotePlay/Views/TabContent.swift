@@ -67,12 +67,12 @@ struct TabContent: View {
     }
     private var rowCount: Int {
         switch tab {
-        case .guest: return 10
+        case .guest: return 11
         case .video: return 16
         case .controller: return 12
         case .audio: return 6
         case .controls: return 11
-        case .host: return 16
+        case .host: return 19
         }
     }
     private var scrollbar: some View {
@@ -122,6 +122,11 @@ struct TabContent: View {
             } else { relay.leaveGuest() }
         }
         openRow("Scan QR Code", 9) { popup = .qrScan }
+        Row(label: "Resume Queue Spot", index: 10, selected: $selected, s: s, height: rowH) {
+            CycleText(text: relay.savedQueueSpot.map {
+                "#\($0.position) · \($0.hostName)"
+            } ?? "No Saved Spot", s: s, dark: selected == 10)
+        } action: { relay.resumeQueueSpot() }
     }
 
     @ViewBuilder private var videoRows: some View {
@@ -251,6 +256,17 @@ struct TabContent: View {
             CycleText(text: "\(store.s.bannedGuestList.count) banned",
                       s: s, dark: selected == 15)
         } action: { popup = .banList }
+        Row(label: "Discord Stream", index: 16, selected: $selected, s: s, height: rowH) {
+            CycleText(text: store.s.discordWatchURL == nil ? "Not Set" : "Set ✓",
+                      s: s, dark: selected == 16)
+        } action: { popup = .discordStream }
+        toggleRow("Host Takeover", Binding(
+            get: { store.s.hostTakeoverOn },
+            set: { store.s.hostTakeover = $0 }), 17)
+        Row(label: "Stream Preset", index: 18, selected: $selected, s: s, height: rowH) {
+            CycleText(text: store.s.streamPresetValue.rawValue,
+                      s: s, dark: selected == 18, arrows: .both)
+        } action: { cycleStreamPreset() }
     }
 
     private func infoRow(_ label: String, _ value: String, _ i: Int) -> some View {
@@ -301,6 +317,15 @@ struct TabContent: View {
         Row(label: label, index: i, selected: $selected, s: s, height: rowH) {
             CycleText(text: "Open", s: s, dark: selected == i)
         } action: { MenuSounds.shared.play(.select); action() }
+    }
+    private func cycleStreamPreset() {
+        let all = StreamQualityPreset.allCases
+        let i = all.firstIndex(of: store.s.streamPresetValue) ?? 0
+        let next = all[(i + 1) % all.count]
+        store.s.streamPreset = next.rawValue
+        store.s.quality = next.quality
+        store.s.codec = next.codec
+        MenuSounds.shared.play(.adjust)
     }
     private func cycleControlType() {
         let all = ControlType.allCases
@@ -396,6 +421,8 @@ struct TabContent: View {
                                      { store.s.pictureInPicture = $0 }, intent)
         case (.guest, 9):
             if intent == .cross { MenuSounds.shared.play(.select); popup = .qrScan }
+        case (.guest, 10):
+            if intent == .cross { MenuSounds.shared.play(.select); relay.resumeQueueSpot() }
         // Controller
         case (.controller, 0): navSlider({ store.s.vibrationStrength },
                                          { store.s.vibrationStrength = $0 }, intent)
@@ -455,26 +482,6 @@ struct TabContent: View {
                                        { store.s.touchpadSwipe = $0 }, intent)
         case (.controls, 10): navToggle({ store.s.mouseLookOn },
                                         { store.s.mouseLook = $0 }, intent)
-        case (.video, 15):
-            return ("PICTURE IN PICTURE",
-                    ["Stream keeps playing in a floating window when you leave the app. PiP button on the stream screen too.",
-                     "On by default. Enhancement pauses while PiP is up (PiP needs the plain video path) and comes back after."], true)
-        case (.controller, 7), (.controller, 8), (.controller, 9):
-            return ("TURBO",
-                    ["Hold the chosen button and it pulses at the chosen rate instead of staying held. Works for touch, controller, KBM and guest input.",
-                     "Off by default. Pick the button and rate below it."], true)
-        case (.controller, 10), (.controller, 11):
-            return ("MACRO",
-                    ["MACRO button on the stream/guest screen runs the chosen preset sequence (Sprint Jump, Aim + Shoot, Dodge Roll and more).",
-                     "Off by default. Turn it on, pick a preset, tap MACRO in game."], true)
-        case (.controls, 9):
-            return ("TOUCHPAD SWIPE",
-                    ["Drag on empty screen area = DualSense touchpad finger, sent to the PS5 as real touchpad coords. Quick tap = touchpad click.",
-                     "Off by default — empty-area drags do nothing until you turn this on."], true)
-        case (.controls, 10):
-            return ("MOUSE LOOK",
-                    ["Keyboard & Mouse: mouse movement aims (right stick). Clicks always work in KBM mode: left = shoot, right = aim, wheel = weapon.",
-                     "Off by default. WASD move, IJKL look, Shift/double-W sprint, Space jump."], true)
         case (.controls, 8):
             let all = TouchVisibility.allCases
             let i = all.firstIndex(of: store.s.touchVisibility) ?? 0
@@ -511,6 +518,13 @@ struct TabContent: View {
         case (.host, 13): navToggle({ store.s.autoNextGuest }, { store.s.autoNextGuest = $0 }, intent)
         case (.host, 15):
             if intent == .cross { MenuSounds.shared.play(.select); popup = .banList }
+        case (.host, 16):
+            if intent == .cross { MenuSounds.shared.play(.select); popup = .discordStream }
+        case (.host, 17): navToggle({ store.s.hostTakeoverOn },
+                                     { store.s.hostTakeover = $0 }, intent)
+        case (.host, 18): if intent == .cross || intent == .left || intent == .right {
+            cycleStreamPreset()
+        }
         default: break // info / WiFi rows: nothing to adjust
         }
     }
@@ -556,7 +570,7 @@ struct TabContent: View {
                 .onTapGesture { showWatch = true }
                 VStack(alignment: .leading, spacing: s.h(6)) {
                     Text("QUEUE POSITION").font(s.hf(16)).foregroundStyle(Theme.lavender).noWrap()
-                    Text(seed ? "2 OF 3" : queuePositionText)
+                    Text(seed ? "2 OF \(RelayQueue.maxWaiting)" : queuePositionText)
                         .font(s.hf(30)).foregroundStyle(.white).noWrap()
                     Text("Watching while you wait.\nNo controls until\nit's your turn.")
                         .font(s.f(16)).foregroundStyle(Theme.lavender)
@@ -565,6 +579,10 @@ struct TabContent: View {
                         Text("FULLSCREEN").font(s.hf(17)).foregroundStyle(.white).noWrap()
                         PromptDisc(symbol: "✕", s: s)
                     }.padding(.top, s.h(8)).onTapGesture { showWatch = true }
+                    DiscordWatchButton(url: seed
+                                       ? DiscordWatchURL.validated("https://discord.gg/squirtleplay")
+                                       : relay.hostDiscordWatchURL, s: s)
+                        .padding(.top, s.h(8))
                 }
             }
         }.padding(.top, s.h(14))
@@ -652,15 +670,26 @@ struct TabContent: View {
                     .font(s.f(17, .semibold)).foregroundStyle(Theme.pink).noWrap()
                 if let a = relay.queue.active {
                     HStack(spacing: s.w(24)) {
-                        Text("Playing: \(a.name)").font(s.f(17))
+                        Text("Playing: \(a.name)\(a.away ? " (away)" : "")").font(s.f(17))
                             .foregroundStyle(Theme.lavender).noWrap()
                         FooterPrompt(label: "KICK", symbol: "△", s: s) { relay.kick(id: a.id) }
                         FooterPrompt(label: "BAN", symbol: "□", s: s) { relay.ban(a) }
+                        FooterPrompt(label: "EXTEND +5", symbol: "✕", s: s) {
+                            relay.extendTurn(minutes: 5)
+                        }
                     }
+                    if let ends = relay.hostTurnEndsAt {
+                        Text("Turn ends \(ends.formatted(date: .omitted, time: .shortened)) · \(store.s.streamPresetValue.rawValue) (\(store.s.streamPresetValue.summary))\(store.s.hostTakeoverOn ? " · HOST HAS CONTROL" : "")")
+                            .font(s.f(15, .semibold)).foregroundStyle(Theme.pink).noWrap()
+                    }
+                    // Input viewer: mirrored guest input for clean
+                    // stream overlay; host tab only, never over gameplay.
+                    Text("Guest input: buttons 0x\(String(relay.lastGuestInputState.buttons, radix: 16)) · L(\(relay.lastGuestInputState.leftX),\(relay.lastGuestInputState.leftY)) R(\(relay.lastGuestInputState.rightX),\(relay.lastGuestInputState.rightY)) · L2 \(relay.lastGuestInputState.l2) R2 \(relay.lastGuestInputState.r2)")
+                        .font(s.f(14)).foregroundStyle(Theme.muted).noWrap()
                 }
                 ForEach(Array(relay.queue.waiting.enumerated()), id: \.element.id) { i, g in
                     HStack(spacing: s.w(24)) {
-                        Text("Queue #\(i + 1): \(g.name) (watching)")
+                        Text("Queue #\(i + 1): \(g.name)\(g.away ? " (away)" : i < 3 ? " (watching)" : " (Discord)")")
                             .font(s.f(17)).foregroundStyle(Theme.lavender).noWrap()
                         FooterPrompt(label: "KICK", symbol: "△", s: s) { relay.kick(id: g.id) }
                         FooterPrompt(label: "BAN", symbol: "□", s: s) { relay.ban(g) }
@@ -672,7 +701,12 @@ struct TabContent: View {
                         relay.promoteNextGuest()
                     }
                 }
-                Text("Guest input drives your PS5 while you stream. Queued guests watch view-only.")
+                Text(store.s.discordWatchURL == nil
+                     ? "Discord Stream not set — queued guests get no Watch on Discord button. Set it below (voice channel link)."
+                     : "Discord Stream set ✓ — queued guests can Watch on Discord while they wait.")
+                    .font(s.f(16, .semibold)).foregroundStyle(Theme.pink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Guest input drives your PS5 while you stream. First 3 queued watch view-only here; spots 4-10 watch on Discord.")
                     .font(s.f(16)).foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
