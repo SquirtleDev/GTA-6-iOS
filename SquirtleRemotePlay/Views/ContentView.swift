@@ -128,6 +128,10 @@ struct ContentView: View {
             MediaRelay.shared.onIDRRequest = {
                 sharedChiakiBridge.requestIDR()
             }
+            MediaRelay.shared.onStreamRestart = { h264 in
+                sharedChiakiBridge.restartStream(
+                    h264Fallback: h264)
+            }
             MediaRelay.shared.parameterSetProvider = { codec in
                 (sharedChiakiBridge as? NativeChiakiBridge)?
                     .decoder.parameterSetData(codec: codec)
