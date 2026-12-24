@@ -147,6 +147,9 @@ protocol ChiakiBridge: AnyObject {
     /// On success keys are saved to Keychain via PairedHostStore.
     func pair(console: PS5Console, pin: String, psnAccountID: Data?) async throws
     func startStream(console: PS5Console, quality: String, hdr: Bool, codec: String) async throws
+    /// First-frame ladder restart; h264Fallback is temporary
+    /// and never rewrites the saved codec preference.
+    func restartStream(h264Fallback: Bool)
     func stopStream()
     func sendController(_ state: ControllerState)
     /// Touch overlay state: merged with physical controller + deadzones
@@ -174,6 +177,7 @@ extension ChiakiBridge {
     }
     func setLoginPin(_ pin: String) {}
     func requestIDR() {}
+    func restartStream(h264Fallback: Bool) {}
 }
 
 final class StubChiakiBridge: ChiakiBridge {
