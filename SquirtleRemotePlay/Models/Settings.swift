@@ -111,9 +111,26 @@ struct AppSettings: Codable, Equatable {
     // Host
     var paired = false; var joinCode = ""; var guestInput = true; var pauseInput = false
     var guestPermission: GuestPermission = .control; var sessionTimerMinutes = 60
-    var hostOverride = true; var autoNextGuest = true; var maxGuestsQueue = 3 // fixed, not a setting
+    var hostOverride = true; var autoNextGuest = true; var maxGuestsQueue = 10 // fixed, not a setting (1 playing + 10 waiting)
     var blockPSButton = true; var blockOptionsButton = true; var blockCaptureButton = true
     var backgroundHosting = true; var lowLatencyMode = true
+    /// Discord Stream URL (host): voice-channel link preferred,
+    /// invite fallback. Shared to queued guests as Watch on
+    /// Discord. Optional so old saves decode; validated on save
+    /// and again before sharing (DiscordWatchURL).
+    var discordStreamURL: String? = nil
+    var discordWatchURL: URL? { DiscordWatchURL.validated(discordStreamURL) }
+    /// Host takeover: host grabs control back without kicking
+    /// the guest. Guest input is dropped + guest UI shows
+    /// "Host has control" until released. Optional, default off.
+    var hostTakeover: Bool? = nil
+    var hostTakeoverOn: Bool { hostTakeover ?? false }
+    /// Stream quality preset label (Player Priority / Balanced /
+    /// Discord Quality). Applying sets quality + codec rows.
+    var streamPreset: String? = nil
+    var streamPresetValue: StreamQualityPreset {
+        StreamQualityPreset(rawValue: streamPreset ?? "") ?? .playerPriority
+    }
     /// Banned guests (stable guest device id + name at ban time).
     /// Banned requests are denied before the approval popup.
     var bannedGuests: [BannedGuest]? = nil
@@ -188,6 +205,7 @@ enum PreviewSeed {
                 if v.upscale == "Sharp" { v.upscale = "MetalFX" }
                 v.upscaleMetalFXDefault = true
             }
+            v.maxGuestsQueue = RelayQueue.maxWaiting
             s = v
         }
         else { s = AppSettings() }
