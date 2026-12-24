@@ -23,6 +23,8 @@ struct PopupView: View {
     @FocusState private var nameFocused: Bool
     @State private var discordText = ""
     @FocusState private var discordFocused: Bool
+    @State private var timerText = ""
+    @FocusState private var timerFocused: Bool
 
     init(kind: Popup) {
         self.kind = kind
@@ -51,7 +53,9 @@ struct PopupView: View {
                     }
                     if kind == .pairing || kind == .joinCode {
                         codeLines(s).padding(.top, s.h(10))
-                        Text("Tap the lines and type the code with your iPhone keyboard.")
+                        Text(kind == .joinCode
+                             ? "Tap the lines and type the 8 digits — or paste a code (1234-5678, old SQRT codes too)."
+                             : "Tap the lines and type the code with your iPhone keyboard.")
                             .font(s.f(16, .regular)).foregroundStyle(Theme.lavender).noWrap()
                             .padding(.top, s.h(18))
                     }
@@ -83,6 +87,52 @@ struct PopupView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(width: s.w(560), alignment: .leading)
                             .padding(.top, s.h(10))
+                    }
+                    if kind == .sessionTimer {
+                        HStack(spacing: s.w(14)) {
+                            TextField("Minutes", text: $timerText)
+                                .font(s.hf(34)).foregroundStyle(.white)
+                                .keyboardType(.numberPad)
+                                .autocorrectionDisabled()
+                                .focused($timerFocused)
+                                .padding(.horizontal, s.w(14))
+                                .frame(width: s.w(190), height: s.h(56))
+                                .background(Color.black.opacity(0.35))
+                                .overlay(Rectangle().stroke(Theme.pink.opacity(0.7), lineWidth: 1))
+                                .onChange(of: timerText) { _, v in
+                                    timerText = String(v.filter {
+                                        $0.isASCII && $0.isNumber
+                                    }.prefix(4))
+                                }
+                            Text("MINUTES").font(s.hf(22)).foregroundStyle(.white).noWrap()
+                        }
+                        HStack(spacing: s.w(12)) {
+                            ForEach(TurnTimer.presets, id: \.self) { preset in
+                                Button {
+                                    // Quick pick: applies + closes now.
+                                    MenuSounds.shared.play(.popupYes)
+                                    timerText = "\(preset)"
+                                    store.s.sessionTimerMinutes = preset
+                                    dismiss()
+                                } label: {
+                                    Text("\(preset) MIN").font(s.hf(18))
+                                        .foregroundStyle(timerText == "\(preset)"
+                                                         ? Color.black : .white).noWrap()
+                                        .padding(.horizontal, s.w(16))
+                                        .frame(height: s.h(38))
+                                        .background(Rectangle().fill(
+                                            timerText == "\(preset)"
+                                            ? Theme.pink : Color.black.opacity(0.45)))
+                                        .overlay(Rectangle().stroke(
+                                            Color.white.opacity(0.6), lineWidth: 1))
+                                }.buttonStyle(.plain)
+                            }
+                        }.padding(.top, s.h(16))
+                        Text("Type any minutes from 1 to 1440 (24 hours) and SAVE, or tap a preset to use it now. Applies to the current turn right away; with nobody playing it applies to the next turn.")
+                            .font(s.f(15, .regular)).foregroundStyle(Theme.lavender)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(width: s.w(560), alignment: .leading)
+                            .padding(.top, s.h(12))
                     }
                     if kind == .banList {
                         if store.s.bannedGuestList.isEmpty {
@@ -209,6 +259,10 @@ struct PopupView: View {
                 discordText = store.s.discordStreamURL ?? ""
                 discordFocused = true
             }
+            if kind == .sessionTimer {
+                timerText = "\(store.s.sessionTimerMinutes)"
+                timerFocused = true
+            }
         }
         .onDisappear { MenuControllerNav.shared.popupHandler = nil }
         .fullScreenCover(isPresented: $showPSNWeb) {
@@ -224,7 +278,7 @@ struct PopupView: View {
     private var topSpace: CGFloat {
         switch kind {
         case .pairing: return 30
-        case .joinCode, .displayName, .banList, .qrScan, .discordStream: return 92
+        case .joinCode, .displayName, .banList, .qrScan, .discordStream, .sessionTimer: return 92
         case .guestRequest, .sessionEnded, .timesUp: return 238
         }
     }
@@ -235,6 +289,7 @@ struct PopupView: View {
         case .displayName: return "DISPLAY NAME"
         case .banList: return "BAN LIST"
         case .discordStream: return "DISCORD STREAM"
+        case .sessionTimer: return "SESSION TIMER"
         case .qrScan: return "SCAN QR CODE"
         case .guestRequest: return "GUEST REQUEST"
         case .sessionEnded: return "SESSION ENDED"
@@ -247,8 +302,8 @@ struct PopupView: View {
             return ["On your PS5: Settings › System › Remote Play › Link Device. Enter the 8-digit code — it expires in minutes."]
         case .joinCode:
             // Settled rule overrides stale preview text: join codes never expire.
-            return ["Enter the 8-digit join code the host shared with you.",
-                    "The host has to approve your request before you can play. Codes never expire — refreshing kills the old code."]
+            return ["Enter the 8-digit join code the host shared with you (shown as 1234-5678).",
+                    "The host has to approve your request before you can play. Codes never expire — refreshing kills the old code. Old SQRT-XXXXXX codes still work: paste one in."]
         case .displayName:
             return ["The name the host sees in your join request and the queue.",
                     "Leave blank to use this iPhone's name."]
@@ -257,6 +312,8 @@ struct PopupView: View {
         case .discordStream:
             return ["Queued guests tap Watch on Discord and land in your voice channel to watch your Go Live while they wait.",
                     "Only discord.com channel links or discord.gg invites. Never put your join code in this link."]
+        case .sessionTimer:
+            return ["How long each guest gets before auto-kick hands control to the next guest in queue."]
         case .qrScan:
             return ["Point the camera at the host's QR code."]
         case .guestRequest:
@@ -283,7 +340,7 @@ struct PopupView: View {
         case .joinCode:
             FooterPrompt(label: "JOIN", symbol: "✕", s: s) { confirm() }
             FooterPrompt(label: "CANCEL", symbol: "○", s: s) { cancel() }
-        case .displayName, .discordStream:
+        case .displayName, .discordStream, .sessionTimer:
             FooterPrompt(label: "SAVE", symbol: "✕", s: s) { confirm() }
             FooterPrompt(label: "CANCEL", symbol: "○", s: s) { cancel() }
         case .banList, .qrScan:
@@ -295,8 +352,22 @@ struct PopupView: View {
     /// line with cursor. iPhone number pad pops up.
     private func codeLines(_ s: S) -> some View {
         ZStack(alignment: .leading) {
+            if kind == .joinCode, code.uppercased().hasPrefix("SQRT") {
+                // Pasted legacy code: show it whole, not as digits.
+                VStack(alignment: .leading, spacing: s.h(4)) {
+                    Text(code.uppercased()).font(s.hf(34))
+                        .foregroundStyle(.white).noWrap()
+                        .frame(height: s.h(42), alignment: .leading)
+                    Rectangle().fill(Theme.pink)
+                        .frame(width: s.w(340), height: max(1.5, s.h(3.5)))
+                }
+            } else {
             HStack(spacing: s.w(14)) {
                 ForEach(0..<8, id: \.self) { i in
+                    if kind == .joinCode, i == 4 {
+                        Text("-").font(s.hf(34)).foregroundStyle(Theme.pink)
+                            .frame(width: s.w(20), height: s.h(42))
+                    }
                     VStack(spacing: s.h(4)) {
                         ZStack {
                             Text(i < code.count ? String(Array(code)[i]) : " ")
@@ -312,11 +383,18 @@ struct PopupView: View {
                     }
                 }
             }
+            }
             TextField("", text: $code)
                 .keyboardType(.numberPad).focused($codeFocused)
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
                 .opacity(0.01).frame(width: 10, height: 10)
                 .onChange(of: code) { _, v in
-                    code = String(v.filter(\.isNumber).prefix(8))
+                    // Join: digits max 8, grouped display, paste of
+                    // grouped/spaced/legacy/deep-link lands canonical.
+                    // Pairing: PS5 PIN stays digits-only.
+                    code = kind == .joinCode
+                        ? JoinCode.sanitizedEntry(v)
+                        : String(v.filter { $0.isASCII && $0.isNumber }.prefix(8))
                 }
         }.contentShape(Rectangle()).onTapGesture { codeFocused = true }
     }
@@ -460,16 +538,19 @@ struct PopupView: View {
                 }
             }
         case .joinCode:
-            guard code.count == 8 else {
-                status = "CODE TOO SHORT — enter the host's full 8-digit join code."
+            guard let canonical = JoinCode.canonicalize(code) else {
+                status = code.uppercased().hasPrefix("SQRT")
+                    ? "BAD CODE — old codes look like SQRT-XXXXXX (6 characters after SQRT-). Check it and paste again."
+                    : "CODE TOO SHORT — enter the host's full 8-digit join code (1234-5678)."
                 MenuSounds.shared.play(.backCancel)
                 codeFocused = true; return
             }
             MenuSounds.shared.play(.popupYes)
             // Guest code is separate from your own host code — joining
-            // must not overwrite the code you host with.
-            UserDefaults.standard.set(code, forKey: "guestJoinCode")
-            RelayService.shared.join(code: code)
+            // must not overwrite the code you host with. Stored
+            // canonical (digits only / legacy uppercase).
+            UserDefaults.standard.set(canonical, forKey: "guestJoinCode")
+            RelayService.shared.join(code: canonical)
             dismiss()
         case .displayName:
             MenuSounds.shared.play(.popupYes)
@@ -485,7 +566,9 @@ struct PopupView: View {
                 dismiss()
             } else if let valid = DiscordWatchURL.normalizedString(raw) {
                 // Never share a link containing the join code.
-                if !store.s.joinCode.isEmpty, valid.contains(store.s.joinCode) {
+                if !store.s.joinCode.isEmpty,
+                   valid.contains(store.s.joinCode)
+                    || valid.contains(JoinCode.display(store.s.joinCode)) {
                     fail("BAD LINK", "That link contains your join code. Use the voice channel link only.")
                     return
                 }
@@ -497,6 +580,18 @@ struct PopupView: View {
                 fail("BAD LINK", "Use https://discord.com/channels/…/… or https://discord.gg/… only.")
                 discordFocused = true
             }
+        case .sessionTimer:
+            guard let minutes = TurnTimer.parseMinutes(timerText) else {
+                fail("BAD TIMER", timerText.isEmpty
+                     ? "Type the minutes first — 1 to 1440 (24 hours). There's no off; pick a big number for a long turn."
+                     : "\(timerText) isn't valid — minutes must be 1 to 1440 (24 hours). There's no off; pick a big number for a long turn.")
+                timerFocused = true; return
+            }
+            MenuSounds.shared.play(.popupYes)
+            // Persisted in settings; ContentView applies it to the
+            // active turn immediately (guest countdown updates).
+            store.s.sessionTimerMinutes = minutes
+            dismiss()
         default:
             MenuSounds.shared.play(.popupYes)
             dismiss()
@@ -522,6 +617,8 @@ struct PopupView: View {
             case .left:
                 if (kind == .pairing || kind == .joinCode) && !code.isEmpty {
                     code.removeLast(); MenuSounds.shared.play(.adjust)
+                } else if kind == .sessionTimer && !timerText.isEmpty {
+                    timerText.removeLast(); MenuSounds.shared.play(.adjust)
                 }
             default: break
             }
