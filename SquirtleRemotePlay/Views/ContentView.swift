@@ -125,6 +125,11 @@ struct ContentView: View {
             sharedChiakiBridge.onRumbleTap = { left, right in
                 MediaRelay.shared.hostRumble(left: left, right: right)
             }
+            sharedChiakiBridge.onTriggerTap = { tl, tr, l, r, intensity in
+                MediaRelay.shared.hostTrigger(
+                    typeLeft: tl, typeRight: tr, left: l,
+                    right: r, intensity: intensity)
+            }
             MediaRelay.shared.onIDRRequest = {
                 sharedChiakiBridge.requestIDR()
             }
@@ -150,7 +155,17 @@ struct ContentView: View {
         .onChange(of: store.s.joinCode) { _, code in
             if !code.isEmpty { relay.startHosting(code: code) }
         }
-        .onChange(of: store.s.hostTakeover) { _, _ in relay.broadcastHostState() }
+        .onChange(of: store.s.hostTakeover) { _, takeover in
+            relay.broadcastHostState()
+            if takeover {
+                MediaRelay.shared.hostTrigger(
+                    typeLeft: 0, typeRight: 0,
+                    left: [UInt8](repeating: 0, count: 10),
+                    right: [UInt8](repeating: 0, count: 10),
+                    intensity: 0)
+                MediaRelay.shared.clearGuestTriggers()
+            }
+        }
         // Typed/preset session timer applies to the active turn
         // immediately (guest countdown updates via turnEndsAt).
         .onChange(of: store.s.sessionTimerMinutes) { _, _ in
