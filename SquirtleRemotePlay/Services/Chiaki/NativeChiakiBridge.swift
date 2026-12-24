@@ -16,6 +16,7 @@ final class NativeChiakiBridge: ChiakiBridge {
     var onFrameTap: ((Data, Int) -> Void)?
     var onAudioTap: ((Data, Int, Int) -> Void)?
     var onRumbleTap: ((UInt8, UInt8) -> Void)?
+    var onTriggerTap: ((Int, Int, [UInt8], [UInt8], Int) -> Void)?
     var forwardingEnabled = false
     private let logLock = NSLock()
     private var suppressedLogs = 0
@@ -164,6 +165,7 @@ final class NativeChiakiBridge: ChiakiBridge {
         callbacks.on_audio_header = srpAudioHeaderCallback
         callbacks.on_audio_pcm = srpAudioPCMCallback
         callbacks.on_rumble = srpRumbleCallback
+        callbacks.on_trigger_effects = srpTriggerCallback
 
         var config = srp_stream_config()
         config.ps5 = console.isPS5
@@ -327,6 +329,23 @@ private let srpAudioPCMCallback: @convention(c) (UnsafePointer<UInt8>?, Int, Uns
     let data = Data(bytes: buf, count: len)
     bridge.audioPlayer.enqueuePCM16(data)
     bridge.handleAudioPCM(data)  // no per-frame onEvent (see video)
+}
+
+private let srpTriggerCallback: @convention(c) (Int32, Int32, UnsafePointer<UInt8>?, UnsafePointer<UInt8>?, Int32, UnsafeMutableRawPointer?) -> Void = { typeLeft, typeRight, left, right, intensity, user in
+    guard let bridge = bridge(from: user) else { return }
+    let l = left.map { Array(UnsafeBufferPointer(start: $0, count: 10)) }
+        ?? [UInt8](repeating: 0, count: 10)
+    let r = right.map { Array(UnsafeBufferPointer(start: $0, count: 10)) }
+        ?? [UInt8](repeating: 0, count: 10)
+    // Host DualSense feels it locally; guest gets it too.
+    _ = bridge.controllerInput.applyAdaptiveTriggers(.init(
+        seq: 0, typeLeft: Int(typeLeft),
+        typeRight: Int(typeRight), intensity: Int(intensity),
+        left: l, right: r))
+    if bridge.forwardingEnabled {
+        bridge.onTriggerTap?(Int(typeLeft), Int(typeRight),
+                             l, r, Int(intensity))
+    }
 }
 
 private let srpRumbleCallback: @convention(c) (Int32, Int32, UnsafeMutableRawPointer?) -> Void = { left, right, user in
