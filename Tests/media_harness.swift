@@ -181,5 +181,65 @@ check(rpParsed.seq == 77 && rpParsed.left == 200 && rpParsed.right == 90,
 check(MediaPacket.parseRumble(Data([8, 0, 1])) == nil, "short rumble rejected")
 check(MediaPacket.parseRumble(ap) == nil, "audio packet not rumble")
 
+
+// v1.45 diag/reset golden packets + fragment variants +
+// reassembler tick expiry / keyframe jump / params cache.
+let diag = MediaPacket.diagPacket(
+    stage: 2, codec: 1, hasFirstFrame: false,
+    decoderRejected: true, fragments: 100, released: 3,
+    decoded: 0, partials: 1, missing: 40, paramsMask: 7,
+    enhancerActive: true, lastError: 1)
+check(diag.count == 25 && diag[0] == 9, "diag packet shape")
+let diagParsed = MediaPacket.parseDiag(diag)!
+check(diagParsed.fragments == 100 && diagParsed.released == 3
+      && diagParsed.decoded == 0 && diagParsed.missing == 40
+      && diagParsed.paramsMask == 7 && !diagParsed.hasFirstFrame,
+      "diag packet roundtrip")
+check(MediaPacket.resetPacket() == Data([10, 1]),
+      "reset packet golden")
+for payload in [1000, 700, 500] {
+    let au = makeAU(19, size: 5000)
+    let packets = MediaPacket.fragmentVideo(
+        au: au, codec: 1, keyframe: true, frameID: 9,
+        ptsMs: 1, fecEnabled: true, payloadSize: payload)
+    let r = AUReassembler()
+    var out: [AUReassembler.Frame] = []
+    for packet in packets.reversed() {
+        if let f = MediaPacket.parseVideo(packet) {
+            check(f.payload.count <= payload,
+                  "fragment payload \(payload)")
+            out += r.feed(f, now: 4000)
+        } else if let f = MediaPacket.parseFEC(packet) {
+            out += r.feedFEC(f, now: 4000)
+        }
+    }
+    check(out.count == 1 && out.first?.au == au,
+          "reassemble payload \(payload) reversed")
+}
+// Incomplete head expires on tick even with no later
+// complete frame; then a keyframe releases.
+let tickR = AUReassembler()
+var paramsSeen = 0
+tickR.onCompleteAU = { _, _ in paramsSeen += 1 }
+let headPackets = MediaPacket.fragmentVideo(
+    au: makeAU(1, size: 3000), codec: 1, keyframe: false,
+    frameID: 1, ptsMs: 0, fecEnabled: false)
+_ = tickR.feed(MediaPacket.parseVideo(headPackets[0])!, now: 0)
+_ = tickR.tick(now: 10)
+check(tickR.partialCount == 0, "incomplete head tick-expires")
+let kfPackets = MediaPacket.fragmentVideo(
+    au: makeAU(19, size: 2000), codec: 1, keyframe: true,
+    frameID: 2, ptsMs: 0, fecEnabled: false)
+var kfOut: [AUReassembler.Frame] = []
+for packet in kfPackets {
+    kfOut += tickR.feed(MediaPacket.parseVideo(packet)!, now: 11)
+}
+check(kfOut.count == 1 && paramsSeen >= 1,
+      "keyframe after expiry + params callback")
+// ACK golden: decoded count, not released.
+let ack = MediaPacket.ackPacket(lastFrame: 9, framesReceived: 0)
+check(ack == Data([4, 0, 0, 0, 9, 0, 0, 0, 0]),
+      "ack golden decoded-zero")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")
 exit(failures == 0 ? 0 : 1)
