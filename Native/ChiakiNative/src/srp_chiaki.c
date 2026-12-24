@@ -182,6 +182,27 @@ static void event_cb(ChiakiEvent *event, void *user)
 			cb.on_rumble(event->rumble.left, event->rumble.right, u);
 		break;
 	}
+	case CHIAKI_EVENT_TRIGGER_EFFECTS: {
+		srp_callbacks cb;
+		void *u;
+		if(snapshot_cb(&cb, &u) && cb.on_trigger_effects)
+			cb.on_trigger_effects(
+				event->trigger_effects.type_left,
+				event->trigger_effects.type_right,
+				event->trigger_effects.left,
+				event->trigger_effects.right,
+				1, u);
+		break;
+	}
+	case CHIAKI_EVENT_TRIGGER_INTENSITY: {
+		srp_callbacks cb;
+		void *u;
+		static const uint8_t zero[10] = {0};
+		if(snapshot_cb(&cb, &u) && cb.on_trigger_effects)
+			cb.on_trigger_effects(0, 0, zero, zero,
+				(int)event->intensity, u);
+		break;
+	}
 	default:
 		break; /* holepunch/regist/keyboard/LED/etc: not in the contract */
 	}
