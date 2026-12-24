@@ -41,6 +41,7 @@ final class MediaRelay: ObservableObject {
 
     /// Set by the app: guest asked for a keyframe -> bridge.requestIDR().
     var onIDRRequest: (() -> Void)?
+    var onStreamRestart: ((_ h264Fallback: Bool) -> Void)?
     /// Host decoder's cached SPS/PPS, prepended to forwarded
     /// keyframes that lack them (guest joined mid-stream).
     var parameterSetProvider: ((Int) -> Data?)?
@@ -100,6 +101,14 @@ final class MediaRelay: ObservableObject {
         }
         session.onIDRRequest = { [weak self] in
             Task { @MainActor in self?.requestIDRThrottled() }
+        }
+        session.onStreamRestart = { [weak self] h264 in
+            Task { @MainActor in self?.onStreamRestart?(h264) }
+        }
+        session.onHostLog = { text in
+            Task { @MainActor in
+                RelayService.shared.onHostLog?(text)
+            }
         }
         session.onVoice = { pcm in VoiceChat.shared.receive(pcm) }
         hostSessions[guestID] = session
@@ -167,7 +176,9 @@ final class MediaRelay: ObservableObject {
 
     func startGuest(code: String) {
         let code = JoinCode.canonicalize(code) ?? code
-        guard guestKey != code else { return }
+        if guestKey == code, guestVideoLive { return }
+        // Same code but black: stale reassembler/decoder
+        // state must not survive a re-approve (v1.45).
         stopGuest()
         guestKey = code
         guestVideoLive = false
@@ -240,6 +251,10 @@ final class MediaSession {
     let peerID: String?
     var onState: ((String, Bool) -> Void)?
     var onIDRRequest: (() -> Void)?
+    /// Host first-frame ladder: stream restart / temporary
+    /// H.264 fallback (saved codec preference untouched).
+    var onStreamRestart: ((_ h264Fallback: Bool) -> Void)?
+    var onHostLog: ((String) -> Void)?
     var onVoice: ((Data) -> Void)?
     var onRumble: ((UInt8, UInt8) -> Void)?  // guest: forwarded game vibration
     /// Host Low Latency Mode: 1 frame in flight instead of 2.
@@ -322,6 +337,22 @@ final class MediaSession {
     private var fps = 0
     private var droppedNoPath = 0
     private var lastIDRFromGuest = Date.distantPast
+    // v1.45 first-frame ladder (host) + guest diagnostics.
+    private var ladderStep = -1
+    private var ladderStepAt = Date.distantPast
+    private var ladderFragmentPayload = 1000
+    private var ladderFec: Bool?
+    private var ladderPaceBurst = 8
+    private var ladderPaceUs: UInt32 = 400
+    private var ladderHeadRepeat = 0
+    private var ladderForceParams = false
+    private var hostAckDecoded: UInt32 = 0
+    private var hostDiagDecoded: Int?
+    private var lastDecodedFrameID: UInt32 = 0
+    private var guestFallbackStage = 0
+    private var guestLockedAt: Date?
+    private var peerHelloToken: UInt64?
+    private var decryptFailures = 0
     private var lastRumbleSeq: UInt32 = 0
     // Congestion control: sendVideo/sendAudio are called on the
     // chiaki thread and hop to `queue`. Without a bound, a slow
@@ -360,6 +391,10 @@ final class MediaSession {
 
     private func startOnQueue() {
         startedAt = Date()
+        reassembler.onCompleteAU = { [weak self] au, codec in
+            self?.guestDecoder?.cacheParameterSets(
+                annexB: au, codec: codec)
+        }
         fd = socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { publishState("Video failed: no UDP socket", live: false); return }
         var rcvbuf: Int32 = 4 << 20  // absorb keyframe bursts
@@ -632,7 +667,8 @@ final class MediaSession {
             if keyframe { self.dropUntilKeyframe = false }
             var au = au
             if keyframe,
-               !VideoSampleDecoder.hasParameterSets(annexB: au, codec: codec),
+               (!VideoSampleDecoder.hasParameterSets(annexB: au, codec: codec)
+                   || self.ladderForceParams),
                let params = self.parameterSetProvider?(codec) {
                 // Guest joined after SPS/PPS went out; without
                 // them its decoder stays black forever.
@@ -644,7 +680,8 @@ final class MediaSession {
             let fragments = MediaPacket.fragmentVideo(
                 au: au, codec: codec, keyframe: keyframe,
                 frameID: self.frameID, ptsMs: pts,
-                fecEnabled: self.fecEnabled)
+                fecEnabled: self.ladderFec ?? self.fecEnabled,
+                payloadSize: self.ladderFragmentPayload)
             for (index, fragment) in fragments.enumerated() {
                 self.sendMedia(self.encrypt(fragment))
                 // Pace bursts: a keyframe is 100+ datagrams; firing
@@ -652,7 +689,16 @@ final class MediaSession {
                 // losing fragments and killing whole frames (guest
                 // black at 3 fps). ~8 packets per 0.4 ms spreads a
                 // keyframe over ~5 ms, inside the frame budget.
-                if index % 8 == 7 { usleep(400) }
+                if index % self.ladderPaceBurst
+                    == self.ladderPaceBurst - 1 {
+                    usleep(self.ladderPaceUs)
+                }
+            }
+            if keyframe, self.ladderHeadRepeat > 0 {
+                for fragment in fragments.prefix(
+                    self.ladderHeadRepeat) {
+                    self.sendMedia(self.encrypt(fragment))
+                }
             }
             self.bytesWindow += au.count
             self.framesWindow += 1
@@ -834,7 +880,10 @@ final class MediaSession {
     }
 
     private func handleMedia(_ datagram: Data, path: Path) {
-        guard let plain = decrypt(datagram), let type = plain.first else { return }
+        guard let plain = decrypt(datagram), let type = plain.first else {
+            decryptFailures += 1
+            return
+        }
         // Authenticated (knows the join code). Lock/upgrade path.
         if lockedPath == nil {
             lock(path)
@@ -843,9 +892,41 @@ final class MediaSession {
         } else if path.isDirect, !(lockedPath?.isDirect ?? false) {
             lock(path)  // upgrade TURN -> direct
         }
+        lastPeerPacketAt = Date()
         switch type {
         case MediaPacket.hello:
-            break  // liveness handled above
+            // New host session epoch (token changed): frame
+            // IDs restart, so reset reassembly + decoder or
+            // every frame is dropped as "too old" forever.
+            if plain.count >= 10 {
+                let token = MediaPacket.readBE64([UInt8](plain), 2)
+                if let old = peerHelloToken, old != token,
+                   role == .guest,
+                   reassembler.fragmentsReceived > 0 {
+                    reassembler.reset()
+                    guestDecoder?.resetForGuestFallback()
+                    guestFallbackStage = 0
+                    sendIDRRequest()
+                }
+                peerHelloToken = token
+            }
+        case MediaPacket.reset where role == .guest:
+            guestDecoder?.resetForGuestFallback()
+            reassembler.invalidate()
+            sendIDRRequest()
+        case MediaPacket.diag where role == .host:
+            if let d = MediaPacket.parseDiag(plain) {
+                hostDiagDecoded = d.decoded
+                onHostLog?("guest diag stage=\(d.stage) "
+                    + "codec=\(d.codec) frags=\(d.fragments) "
+                    + "released=\(d.released) "
+                    + "decoded=\(d.decoded) "
+                    + "partials=\(d.partials) "
+                    + "missing=\(d.missing) "
+                    + "paramsMask=\(d.paramsMask) "
+                    + "enhancer=\(d.enhancerActive) "
+                    + "err=\(d.lastError)")
+            }
         case MediaPacket.video where role == .guest:
             guard let fragment = MediaPacket.parseVideo(plain) else { return }
             bytesWindow += plain.count
@@ -883,7 +964,10 @@ final class MediaSession {
             lastRumbleSeq = r.seq
             onRumble?(r.left, r.right)
         case MediaPacket.ack where role == .host:
-            break
+            if plain.count >= 9 {
+                hostAckDecoded = MediaPacket.readBE32(
+                    [UInt8](plain), 5)
+            }
         case MediaPacket.idrRequest where role == .host:
             onIDRRequest?()
         default:
@@ -894,7 +978,13 @@ final class MediaSession {
     private func deliver(_ frames: [AUReassembler.Frame]) {
         for frame in frames {
             framesWindow += 1
-            if guestDecoder?.enqueue(annexB: frame.au, codec: frame.codec) == false {
+            let ok = guestDecoder?.enqueue(
+                annexB: frame.au, codec: frame.codec)
+            if ok == true,
+               guestDecoder?.hasFirstFrame == true {
+                lastDecodedFrameID = frame.frameID
+            }
+            if ok == false {
                 // Decoder can't use this (missing params/format):
                 // drop P-frames, keep requesting IDR until a
                 // keyframe actually displays.
@@ -944,9 +1034,38 @@ final class MediaSession {
                 lastKeepalive = now
                 sendMedia(encrypt(MediaPacket.helloPacket(role: role.rawValue, token: token)))
                 if role == .guest {
+                    // ACK decoded/displayed, not released: a
+                    // rejected keyframe must not disarm the
+                    // host first-frame watchdog.
                     sendMedia(encrypt(MediaPacket.ackPacket(
-                        lastFrame: 0,
-                        framesReceived: UInt32(clamping: reassembler.framesReleased))))
+                        lastFrame: lastDecodedFrameID,
+                        framesReceived: UInt32(clamping:
+                            guestDecoder?.decodedFrames ?? 0))))
+                    sendMedia(encrypt(MediaPacket.diagPacket(
+                        stage: reassembler.diagnosticStage,
+                        codec: max(0, reassembler.lastCodec),
+                        hasFirstFrame:
+                            guestDecoder?.hasFirstFrame ?? false,
+                        decoderRejected:
+                            guestDecoder?.lastEnqueueRejected
+                                ?? false,
+                        fragments:
+                            reassembler.fragmentsReceived,
+                        released: reassembler.framesReleased,
+                        decoded:
+                            guestDecoder?.decodedFrames ?? 0,
+                        partials: reassembler.partialCount,
+                        missing:
+                            reassembler.missingHeadFragments,
+                        paramsMask:
+                            guestDecoder?.diagnosticParamsMask
+                                ?? 0,
+                        enhancerActive:
+                            !(guestDecoder?.forcePlainPath
+                                ?? true),
+                        lastError:
+                            guestDecoder?.lastDecoderError
+                                ?? 0)))
                 }
             }
             if now.timeIntervalSince(lastPeerPacketAt) > 4 {
@@ -968,9 +1087,11 @@ final class MediaSession {
             self.turn = t
         }
         ensureTurnPermissions()
+        if role == .host { hostLadderTick(now) }
         if role == .guest {
             let frames = reassembler.tick(now: now.timeIntervalSince1970)
             deliver(frames)
+            guestFallbackTick(now)
             // Black-screen recovery: keep asking for a keyframe
             // until frames actually release (one request on lock
             // was easily lost with the first keyframe's fragments).
@@ -982,6 +1103,101 @@ final class MediaSession {
         }
     }
 
+    /// Guest local fallback: frames release but nothing
+    /// displays -> plain-path decoder reset, then full
+    /// reassembler reset, IDR each stage.
+    private func guestFallbackTick(_ now: Date) {
+        guard lockedPath != nil,
+              guestDecoder?.hasFirstFrame != true else {
+            guestFallbackStage = 0
+            return
+        }
+        if guestLockedAt == nil { guestLockedAt = now }
+        let elapsed = now.timeIntervalSince(guestLockedAt ?? now)
+        if elapsed > 2, guestFallbackStage < 1 {
+            guestFallbackStage = 1
+            guestDecoder?.resetForGuestFallback()
+            reassembler.invalidate()
+            sendIDRRequest()
+        } else if elapsed > 6, guestFallbackStage < 2 {
+            guestFallbackStage = 2
+            reassembler.reset()
+            guestDecoder?.resetForGuestFallback()
+            sendIDRRequest()
+        } else if elapsed > 12, guestFallbackStage < 3 {
+            guestFallbackStage = 3
+            guestLockedAt = now
+            guestFallbackStage = 0
+            unlock(reason: "Video reconnecting (first-frame fallback)…")
+        }
+    }
+    /// Host ladder mirroring dashboard v1.45 steps that
+    /// apply on iPhone: IDR/params, head repeat, FEC and
+    /// fragment/pacing variants, decoder reset, relock,
+    /// stream restart, temporary H.264, safe mode.
+    private func hostLadderTick(_ now: Date) {
+        guard lockedPath != nil else { return }
+        let decoded = hostDiagDecoded ?? Int(hostAckDecoded)
+        if decoded > 0 {
+            if ladderStep >= 0 {
+                onHostLog?("first-frame ladder succeeded at "
+                    + "step \(ladderStep + 1), restoring "
+                    + "preferred settings")
+            }
+            ladderStep = -1
+            ladderFragmentPayload = 1000
+            ladderFec = nil
+            ladderPaceBurst = 8; ladderPaceUs = 400
+            ladderHeadRepeat = 0; ladderForceParams = false
+            return
+        }
+        let steps: [(label: String, frag: Int, fec: Bool?,
+                     burst: Int, us: UInt32, head: Int,
+                     secs: Double)] = [
+            ("IDR + parameter-set resend", 1000, nil, 4, 800, 8, 2.5),
+            ("head repeat x16, FEC on, slower pacing", 1000, true, 4, 800, 16, 2.5),
+            ("FEC on, 700-byte fragments", 700, true, 4, 800, 16, 3),
+            ("FEC off, 500-byte fragments", 500, false, 2, 1000, 24, 3),
+            ("guest decoder reset + IDR", 700, true, 4, 800, 16, 3),
+            ("media peer relock", 700, true, 4, 800, 16, 4),
+            ("stream restart (same codec)", 700, true, 4, 800, 16, 6),
+            ("temporary H.264 fallback", 700, true, 4, 800, 16, 8),
+            ("safe mode H.264 small fragments", 500, true, 2, 1200, 32, 10),
+        ]
+        if ladderStep < 0 {
+            guard let lockAt = lastLockAt,
+                  now.timeIntervalSince(lockAt) > 2.5 else { return }
+            ladderStep = 0
+            ladderStepAt = now
+        } else if now.timeIntervalSince(ladderStepAt)
+                    > steps[ladderStep].secs {
+            ladderStep = min(ladderStep + 1, steps.count - 1)
+            ladderStepAt = now
+        } else {
+            return
+        }
+        let step = steps[ladderStep]
+        ladderFragmentPayload = step.frag
+        ladderFec = step.fec
+        ladderPaceBurst = step.burst
+        ladderPaceUs = step.us
+        ladderHeadRepeat = step.head
+        ladderForceParams = true
+        onHostLog?("first-frame ladder step "
+            + "\(ladderStep + 1)/\(steps.count): \(step.label)")
+        if ladderStep == 4 {
+            sendMedia(encrypt(MediaPacket.resetPacket()))
+        }
+        if ladderStep == 5 {
+            lockedPath = nil
+            signalCandidates(force: true)
+            gatherSTUNAndTURN()
+            probe()
+        }
+        if ladderStep == 6 { onStreamRestart?(false) }
+        if ladderStep >= 7 { onStreamRestart?(true) }
+        onIDRRequest?()
+    }
     private func stateText() -> String {
         guard let path = lockedPath else {
             return role == .guest ? "Video connecting (NAT punch)…"
