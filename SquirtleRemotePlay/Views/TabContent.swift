@@ -634,16 +634,20 @@ struct TabContent: View {
             Text("Your controller inputs are sent to the host. Video and vibration come back to you.")
                 .font(s.f(18, .semibold)).foregroundStyle(.white)
                 .fixedSize(horizontal: false, vertical: true)
+            // Guest target code ONLY — never the user's own
+            // host code (store.s.joinCode). Showing the host
+            // code here desynced the panel from the saved
+            // guest code the request actually uses.
             Text(seed ? JoinCode.display(JoinCode.previewSeed)
-                 : (store.s.joinCode.isEmpty ? "—" : JoinCode.display(store.s.joinCode)))
+                 : savedGuestCodeDisplay)
                 .font(s.hf(46)).foregroundStyle(.white).noWrap().padding(.top, s.h(18))
             Rectangle().fill(Theme.divider).frame(height: 1)
             Text("REQUEST TO JOIN").font(s.hf(20)).foregroundStyle(.white).noWrap()
             HStack(spacing: s.w(10)) {
                 Text("SEND REQUEST").font(s.hf(20)).foregroundStyle(.white).noWrap()
                 PromptDisc(symbol: "✕", s: s)
-            }.onTapGesture { popup = .joinCode }
-            Text(seed ? "Waiting for host approval..." : "No request sent yet.")
+            }.onTapGesture { joinSavedGuestCode() }
+            Text(seed ? "Waiting for host approval..." : relay.guestStatusText)
                 .font(s.f(17)).foregroundStyle(Theme.muted).noWrap()
             if seed {
                 Text("Watch view only shows while you're queued behind someone playing. Queue empty = hidden completely.")
