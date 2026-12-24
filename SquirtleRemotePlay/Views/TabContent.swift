@@ -182,6 +182,9 @@ struct TabContent: View {
         openRow("Controller Remap", 4) { showScheme = true }
         sliderRow("Menu Haptics Intensity", $store.s.menuHaptics, 5)
         openRow("Test Vibration", 6) { sharedChiakiBridge.testRumble() }
+        toggleRow("Adaptive Triggers (Guest DualSense)", Binding(
+            get: { store.s.adaptiveTriggersOn },
+            set: { store.s.adaptiveTriggers = $0 }), 16)
         toggleRow("Turbo", Binding(get: { store.s.turboOn },
                                    set: { store.s.turboEnabled = $0 }), 7)
         cycleRow("Turbo Button", Binding(get: { store.s.turboButtonName },
