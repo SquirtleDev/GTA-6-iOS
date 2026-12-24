@@ -6,7 +6,7 @@ enum Tab: String, CaseIterable {
 }
 
 enum Popup: Identifiable {
-    case pairing, joinCode, guestRequest, sessionEnded, timesUp, displayName, qrScan, banList, discordStream
+    case pairing, joinCode, guestRequest, sessionEnded, timesUp, displayName, qrScan, banList, discordStream, sessionTimer
     var id: Int { hashValue }
 }
 
@@ -57,6 +57,7 @@ struct ContentView: View {
         case "guest-request": _popup = State(initialValue: .guestRequest)
         case "session-ended": _popup = State(initialValue: .sessionEnded)
         case "times-up": _popup = State(initialValue: .timesUp)
+        case "session-timer": _popup = State(initialValue: .sessionTimer)
         default: _popup = State(initialValue: nil)
         }
         _showTouchEditor = State(initialValue:
@@ -146,6 +147,11 @@ struct ContentView: View {
             if !code.isEmpty { relay.startHosting(code: code) }
         }
         .onChange(of: store.s.hostTakeover) { _, _ in relay.broadcastHostState() }
+        // Typed/preset session timer applies to the active turn
+        // immediately (guest countdown updates via turnEndsAt).
+        .onChange(of: store.s.sessionTimerMinutes) { _, _ in
+            relay.applySessionTimerChange()
+        }
         .onChange(of: store.s.streamPreset) { _, _ in relay.broadcastHostState() }
         .onChange(of: relay.guestState) { _, state in
             // Active = control screen; queued = same screen in
@@ -340,7 +346,7 @@ struct ContentView: View {
         switch tab {
         case .video, .audio, .controller, .controls: restoreDefault()
         case .host:
-            UIPasteboard.general.string = store.s.joinCode
+            UIPasteboard.general.string = JoinCode.display(store.s.joinCode)
             MenuSounds.shared.play(.select)
         case .guest: break
         }
@@ -405,7 +411,7 @@ struct ContentView: View {
                 store.refreshJoinCode(); MenuSounds.shared.play(.select)
             }
             FooterPrompt(label: "COPY CODE", symbol: "□", s: s) {
-                UIPasteboard.general.string = store.s.joinCode
+                UIPasteboard.general.string = JoinCode.display(store.s.joinCode)
                 MenuSounds.shared.play(.select)
             }
             FooterPrompt(label: "BACK", symbol: "○", s: s) { back() }
