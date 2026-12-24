@@ -38,7 +38,13 @@ struct GuestControlView: View {
     /// Queued / View permission = queue-watch view-only:
     /// video+audio live, no touch controls shown or sent.
     private var canControl: Bool {
-        relay.guestState == .active && relay.guestPermissionGranted == .control
+        relay.guestState == .active
+            && relay.guestPermissionGranted == .control
+            && !relay.hostTakeoverActive
+    }
+    private var queuePosition: Int? {
+        if case .queued(let pos) = relay.guestState { return pos }
+        return nil
     }
     private var xbox: Bool { store.s.controlType == .xbox }
     private var scale: CGFloat { CGFloat(store.s.buttonSize) / 7 }
@@ -111,7 +117,84 @@ struct GuestControlView: View {
                             .background(Capsule().fill(Color.black.opacity(0.55)))
                             .allowsHitTesting(false)
                     }
+                    if relay.guestState == .readyCheck {
+                        // Ready-check: claim control within 60 s.
+                        VStack(spacing: s.h(8)) {
+                            Text("YOUR TURN!").font(s.hf(30))
+                                .foregroundStyle(.white).noWrap()
+                            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                                Text(relay.readyBy.map {
+                                    "Tap Ready within \(max(0, Int($0 - ctx.date.timeIntervalSince1970)))s or you go back to #1 in queue"
+                                } ?? "Tap Ready to claim control")
+                                    .font(s.f(16, .semibold))
+                                    .foregroundStyle(Theme.lavender).noWrap()
+                            }
+                            Button {
+                                MenuSounds.shared.play(.popupYes)
+                                relay.confirmReady()
+                            } label: {
+                                Text("READY  ✕").font(s.hf(24))
+                                    .foregroundStyle(.white).noWrap()
+                                    .padding(.horizontal, s.w(36))
+                                    .frame(height: s.h(48))
+                                    .background(Capsule().fill(Theme.pink))
+                                    .overlay(Capsule().stroke(Color.white, lineWidth: 2))
+                            }.buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, s.w(28)).padding(.vertical, s.h(18))
+                        .background(RoundedRectangle(cornerRadius: s.h(16))
+                            .fill(Color.black.opacity(0.78)))
+                        .overlay(RoundedRectangle(cornerRadius: s.h(16))
+                            .stroke(Theme.pink, lineWidth: 2))
+                        .padding(.top, s.h(30))
+                    }
+                    if relay.hostTakeoverActive,
+                       relay.guestState == .active || relay.isQueued {
+                        Text("HOST HAS CONTROL — your input is paused")
+                            .font(s.hf(18)).foregroundStyle(.white).noWrap()
+                            .padding(.horizontal, s.w(18)).frame(height: s.h(36))
+                            .background(Capsule().fill(Color.black.opacity(0.72)))
+                            .overlay(Capsule().stroke(Theme.pink, lineWidth: 1.5))
+                            .padding(.top, s.h(10))
+                            .allowsHitTesting(false)
+                    }
+                    if let notice = relay.hostNotice, relay.isQueued {
+                        Text(notice).font(s.f(15, .semibold))
+                            .foregroundStyle(Theme.pink).noWrap()
+                            .padding(.horizontal, s.w(14)).frame(height: s.h(30))
+                            .background(Capsule().fill(Color.black.opacity(0.65)))
+                            .padding(.top, s.h(8))
+                            .allowsHitTesting(false)
+                    }
                     Spacer()
+                    if relay.isQueued {
+                        // Queue only — never on the active player's
+                        // screen. Watch the host's Discord Go Live
+                        // while waiting; position stays put.
+                        VStack(alignment: .leading, spacing: s.h(8)) {
+                            QueueSnapshotText(
+                                position: queuePosition,
+                                activeName: relay.queueActiveName,
+                                waitingNames: relay.queueWaitingNames,
+                                awayFlags: relay.queueAwayFlags, s: s)
+                            turnTimerLine(s)
+                            DiscordWatchButton(url: relay.hostDiscordWatchURL, s: s)
+                        }
+                        .padding(.horizontal, s.w(18)).padding(.vertical, s.h(12))
+                        .background(RoundedRectangle(cornerRadius: s.h(14))
+                            .fill(Color.black.opacity(0.62)))
+                        .overlay(RoundedRectangle(cornerRadius: s.h(14))
+                            .stroke(Color.white.opacity(0.4), lineWidth: 1))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, s.h(10))
+                    }
+                    if relay.guestState == .active {
+                        turnTimerLine(s)
+                            .padding(.horizontal, s.w(12)).frame(height: s.h(24))
+                            .background(Capsule().fill(Color.black.opacity(0.45)))
+                            .allowsHitTesting(false)
+                            .padding(.bottom, s.h(6))
+                    }
                     statusPill(s)
                         .animation(.easeInOut(duration: 0.3), value: pillExpanded)
                 }.padding(.horizontal, s.w(20)).padding(.vertical, s.h(14))
@@ -132,6 +215,9 @@ struct GuestControlView: View {
                 pip.configure(decoder: media.guestDecoder)
                 pip.start()
             }
+            // Back from Discord: refresh queue position/state
+            // immediately; session was never left.
+            if phase == .active { relay.resyncGuest() }
         }
         .onChange(of: pillStateKey) { _, _ in
             pillExpanded = true
@@ -169,8 +255,10 @@ struct GuestControlView: View {
     /// Stats Overlay setting is on. Hit-testing always off.
     private func statusPill(_ s: S) -> some View {
         let active = relay.guestState == .active
-        let title = canControl ? "YOU HAVE CONTROL"
-            : relay.isQueued ? "WATCHING — VIEW ONLY"
+        let title = relay.guestState == .readyCheck ? "YOUR TURN — TAP READY"
+            : relay.hostTakeoverActive && active ? "HOST HAS CONTROL"
+            : canControl ? "YOU HAVE CONTROL"
+            : relay.isQueued ? "QUEUED\(queuePosition.map { " #\($0) OF \(RelayQueue.maxWaiting)" } ?? "") — VIEW ONLY"
             : active ? "WATCHING — VIEW ONLY"
             : relay.guestStatusText.uppercased()
         var sub = media.guestVideoState
@@ -179,6 +267,8 @@ struct GuestControlView: View {
         }
         if let ms = relay.guestLatencyMs { sub += " · relay \(ms) ms" }
         if active { sub += " · sent \(relay.guestInputsSent)" }
+        if let preset = relay.streamPresetLabel { sub += " · \(preset)" }
+        if relay.hostTakeoverActive { sub += " · HOST HAS CONTROL" }
         return Group {
             if pillExpanded || !media.guestVideoLive {
                 VStack(spacing: s.h(2)) {
@@ -199,6 +289,23 @@ struct GuestControlView: View {
             }
         }
         .allowsHitTesting(false)
+    }
+
+    /// Turn countdown (active + queued see active player's time).
+    /// Small line, never blocks gameplay; last minute turns pink.
+    private func turnTimerLine(_ s: S) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            let now = ctx.date.timeIntervalSince1970
+            if let text = TurnTimer.text(endsAt: relay.turnEndsAt, now: now) {
+                Text(TurnTimer.isLastMinute(endsAt: relay.turnEndsAt, now: now)
+                     ? "⚠ LAST MINUTE — \(text)" : "Turn: \(text)")
+                    .font(s.f(15, .semibold))
+                    .foregroundStyle(TurnTimer.isLastMinute(
+                        endsAt: relay.turnEndsAt, now: now)
+                        ? Theme.pink : Theme.lavender)
+                    .noWrap()
+            }
+        }
     }
 
     private func sendInput() {
