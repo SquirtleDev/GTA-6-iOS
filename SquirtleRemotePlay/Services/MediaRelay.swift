@@ -69,6 +69,7 @@ final class MediaRelay: ObservableObject {
     /// queued guests watch view-only (video+audio+voice, no
     /// input — input is gated to the active guest in relay).
     func syncHostGuests(code: String, guestIDs: [String]) {
+        let code = JoinCode.canonicalize(code) ?? code
         if hostCode != code { stopHost(); hostCode = code }
         for (id, session) in hostSessions where !guestIDs.contains(id) {
             session.stop(); hostSessions[id] = nil
@@ -165,6 +166,7 @@ final class MediaRelay: ObservableObject {
     func requestGuestIDR() { guestSession?.sendIDRRequestPublic() }
 
     func startGuest(code: String) {
+        let code = JoinCode.canonicalize(code) ?? code
         guard guestKey != code else { return }
         stopGuest()
         guestKey = code
@@ -334,10 +336,13 @@ final class MediaSession {
 
     init(role: Role, code: String, peerID: String?) {
         self.role = role
+        // Media key derives from the canonical code, same as relay.
+        let code = JoinCode.canonicalize(code)
+            ?? code.trimmingCharacters(in: .whitespaces).uppercased()
         self.code = code
         self.peerID = peerID
         self.key = SymmetricKey(data: SHA256.hash(
-            data: Data("squirtle-media-key:\(code)".utf8)))
+            data: Data(JoinCode.mediaKeyInput(code).utf8)))
     }
 
     func start() {
