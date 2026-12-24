@@ -15,7 +15,7 @@ import Foundation
 // WITH the code can join the topic — that's the point of the code —
 // but input is only accepted from the one guest the host approved.
 //
-// Scope: join code -> host approval popup -> queue (max 3) ->
+// Scope: join code -> host approval popup -> queue (max 10 waiting) ->
 // guest controller input injected into the host's Chiaki session.
 // Phase 2 adds video+audio: media candidates/IDR requests ride this
 // signaling, the media itself is P2P UDP (MediaRelay/MediaProtocol).
@@ -42,11 +42,25 @@ struct RelayMessage: Codable, Equatable {
     var cand: String? = nil     // media-candidates: encoded ICE-lite list
     var perm: String? = nil     // approve: "View"/"Control"
     var lowLat: Bool? = nil     // approve: host Low Latency Mode
+    // Watch on Discord + queue snapshot (approve/host-hello).
+    // All optional: old hosts omit them, old guests ignore them.
+    // discordURL is "" when the host cleared it, nil from old
+    // hosts. Never carries the join code (see DiscordWatchURL).
+    var discordURL: String? = nil
+    var activeName: String? = nil        // who is playing now
+    var queueNames: [String]? = nil      // waiting names, in order
+    var queueAway: [Bool]? = nil         // parallel to queueNames
+    var turnEndsAt: Double? = nil        // active turn deadline (epoch)
+    var takeover: Bool? = nil            // host has control right now
+    var streamPreset: String? = nil      // host quality preset label
+    var readyBy: Double? = nil           // ready-check deadline (epoch)
+    var notice: String? = nil            // e.g. skipped/away explanation
 }
 
 struct RelayGuest: Identifiable, Equatable {
     var id: String
     var name: String
+    var away: Bool = false
     /// Stable device id across launches (session id rotates);
     /// ban list keys on this. Falls back to session id for
     /// old builds that don't send it.
@@ -54,10 +68,10 @@ struct RelayGuest: Identifiable, Equatable {
     var requestedAt: Date = Date()
 }
 
-/// Host-side queue: one active player + up to 3 waiting. Pure logic,
+/// Host-side queue: one active player + up to 10 waiting. Pure logic,
 /// unit-tested on Linux (Tests/relay_harness.swift).
 struct RelayQueue: Equatable {
-    static let maxWaiting = 3
+    static let maxWaiting = 10
     private(set) var active: RelayGuest?
     private(set) var waiting: [RelayGuest] = []
     private(set) var pending: [RelayGuest] = []   // awaiting host decision
@@ -74,7 +88,7 @@ struct RelayQueue: Equatable {
     }
 
     /// Host approved: becomes active if free, else queues.
-    /// Returns queue position (0 = active, 1...3 waiting) or nil.
+    /// Returns queue position (0 = active, 1...10 waiting) or nil.
     mutating func approve(id: String) -> Int? {
         guard let i = pending.firstIndex(where: { $0.id == id }) else { return nil }
         let guest = pending.remove(at: i)
@@ -107,6 +121,52 @@ struct RelayQueue: Equatable {
     }
 
     func isPending(id: String) -> Bool { pending.contains { $0.id == id } }
+
+    /// Persistent spot reclaim: same stable device id, new session
+    /// id (app relaunched). Swaps the session id in place, keeps
+    /// the exact position, clears away. Returns position or nil.
+    mutating func reclaim(deviceID: String, newID: String, name: String) -> Int? {
+        guard !deviceID.isEmpty else { return nil }
+        if active?.deviceID == deviceID {
+            active?.id = newID; active?.name = name; active?.away = false
+            return 0
+        }
+        if let i = waiting.firstIndex(where: { $0.deviceID == deviceID }) {
+            waiting[i].id = newID; waiting[i].name = name
+            waiting[i].away = false
+            return i + 1
+        }
+        if let i = pending.firstIndex(where: { $0.deviceID == deviceID }) {
+            pending[i].id = newID; pending[i].name = name
+            return nil   // still awaiting host decision
+        }
+        return nil
+    }
+
+    func hasDevice(_ deviceID: String) -> Bool {
+        !deviceID.isEmpty && (active?.deviceID == deviceID
+            || waiting.contains { $0.deviceID == deviceID }
+            || pending.contains { $0.deviceID == deviceID })
+    }
+
+    /// Ready-check missed: active guest goes back to the FRONT of
+    /// waiting (next spot retained), marked away, next promotes.
+    /// Returns the newly promoted guest, if any.
+    mutating func requeueActiveToFront() -> RelayGuest? {
+        guard var skipped = active else { return nil }
+        skipped.away = true
+        active = waiting.isEmpty ? nil : waiting.removeFirst()
+        waiting.insert(skipped, at: 0)
+        if waiting.count > Self.maxWaiting { waiting.removeLast() }
+        return active
+    }
+
+    mutating func setAway(id: String, away: Bool) {
+        if active?.id == id { active?.away = away }
+        for i in waiting.indices where waiting[i].id == id {
+            waiting[i].away = away
+        }
+    }
 
     func position(of id: String) -> Int? {
         if active?.id == id { return 0 }
