@@ -21,6 +21,19 @@ struct TabContent: View {
     var navBox: MenuNavBox
 
     private var seed: Bool { PreviewSeed.enabled }
+    /// Saved guest code, shown grouped; stored canonical.
+    private var savedGuestCodeDisplay: String {
+        guard let saved = UserDefaults.standard.string(forKey: "guestJoinCode"),
+              let code = JoinCode.canonicalize(saved) else { return "Enter Code" }
+        return JoinCode.display(code)
+    }
+    private func joinSavedGuestCode() {
+        if let saved = UserDefaults.standard.string(forKey: "guestJoinCode"),
+           let code = JoinCode.canonicalize(saved) {
+            UserDefaults.standard.set(code, forKey: "guestJoinCode")
+            relay.join(code: code)
+        } else { popup = .joinCode }
+    }
     private var rowH: CGFloat { (tab == .host || tab == .video) ? 32 : 36 }
 
     var body: some View {
@@ -97,8 +110,8 @@ struct TabContent: View {
 
     @ViewBuilder private var guestRows: some View {
         Row(label: "Join Code", index: 0, selected: $selected, s: s, height: rowH) {
-            CycleText(text: seed ? "SQRT-7K2P"
-                      : (UserDefaults.standard.string(forKey: "guestJoinCode") ?? "Enter Code"),
+            CycleText(text: seed ? JoinCode.display(JoinCode.previewSeed)
+                      : savedGuestCodeDisplay,
                       s: s, dark: selected == 0)
         } action: { popup = .joinCode }
         Row(label: "Display Name", index: 1, selected: $selected, s: s, height: rowH) {
@@ -116,10 +129,8 @@ struct TabContent: View {
             CycleText(text: relay.guestState == .idle ? "Send Request" : "Leave",
                       s: s, dark: selected == 8)
         } action: {
-            if relay.guestState == .idle {
-                if let code = UserDefaults.standard.string(forKey: "guestJoinCode"),
-                   !code.isEmpty { relay.join(code: code) } else { popup = .joinCode }
-            } else { relay.leaveGuest() }
+            if relay.guestState == .idle { joinSavedGuestCode() }
+            else { relay.leaveGuest() }
         }
         openRow("Scan QR Code", 9) { popup = .qrScan }
         Row(label: "Resume Queue Spot", index: 10, selected: $selected, s: s, height: rowH) {
@@ -226,7 +237,8 @@ struct TabContent: View {
             CycleText(text: store.s.paired ? "Stream" : "Not Paired", s: s, dark: selected == 0)
         } action: { if store.s.paired { showStream = true } else { popup = .pairing } }
         Row(label: "Join Code", index: 1, selected: $selected, s: s, height: rowH) {
-            CycleText(text: store.s.joinCode.isEmpty ? "Generate" : store.s.joinCode,
+            CycleText(text: store.s.joinCode.isEmpty ? "Generate"
+                      : JoinCode.display(store.s.joinCode),
                       s: s, dark: selected == 1)
         } action: { store.refreshJoinCode() }
         toggleRow("Guest Input", $store.s.guestInput, 2)
@@ -244,11 +256,7 @@ struct TabContent: View {
         }
         Row(label: "Session Timer / Auto-Kick", index: 11, selected: $selected, s: s, height: rowH) {
             CycleText(text: "\(store.s.sessionTimerMinutes) min", s: s, dark: selected == 11)
-        } action: {
-            let opts = [15, 30, 60, 120]
-            let i = opts.firstIndex(of: store.s.sessionTimerMinutes) ?? 2
-            store.s.sessionTimerMinutes = opts[(i + 1) % opts.count]
-        }
+        } action: { popup = .sessionTimer }
         toggleRow("Host Override", $store.s.hostOverride, 12)
         toggleRow("Auto Next Guest", $store.s.autoNextGuest, 13)
         wifiRow(14)
@@ -381,10 +389,8 @@ struct TabContent: View {
         case (.guest, 8):
             if intent == .cross {
                 MenuSounds.shared.play(.select)
-                if relay.guestState == .idle {
-                    if let code = UserDefaults.standard.string(forKey: "guestJoinCode"),
-                       !code.isEmpty { relay.join(code: code) } else { popup = .joinCode }
-                } else { relay.leaveGuest() }
+                if relay.guestState == .idle { joinSavedGuestCode() }
+                else { relay.leaveGuest() }
             }
         // Video
         case (.video, 0): navCycle({ store.s.quality }, { store.s.quality = $0 },
@@ -509,11 +515,15 @@ struct TabContent: View {
             store.s.guestPermission = store.s.guestPermission == .control ? .view : .control
             MenuSounds.shared.play(.adjust)
         case (.host, 11):
-            let opts = [15, 30, 60, 120]
-            let i = opts.firstIndex(of: store.s.sessionTimerMinutes) ?? 2
-            store.s.sessionTimerMinutes =
-                opts[MenuNavLogic.cycledIndex(current: i, delta: dir, count: opts.count)]
-            MenuSounds.shared.play(.adjust)
+            if intent == .cross {
+                MenuSounds.shared.play(.select); popup = .sessionTimer
+            } else {
+                let opts = TurnTimer.presets
+                let i = opts.firstIndex(of: store.s.sessionTimerMinutes) ?? 2
+                store.s.sessionTimerMinutes =
+                    opts[MenuNavLogic.cycledIndex(current: i, delta: dir, count: opts.count)]
+                MenuSounds.shared.play(.adjust)
+            }
         case (.host, 12): navToggle({ store.s.hostOverride }, { store.s.hostOverride = $0 }, intent)
         case (.host, 13): navToggle({ store.s.autoNextGuest }, { store.s.autoNextGuest = $0 }, intent)
         case (.host, 15):
@@ -624,7 +634,8 @@ struct TabContent: View {
             Text("Your controller inputs are sent to the host. Video and vibration come back to you.")
                 .font(s.f(18, .semibold)).foregroundStyle(.white)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(seed ? "SQRT-7K2P" : (store.s.joinCode.isEmpty ? "—" : store.s.joinCode))
+            Text(seed ? JoinCode.display(JoinCode.previewSeed)
+                 : (store.s.joinCode.isEmpty ? "—" : JoinCode.display(store.s.joinCode)))
                 .font(s.hf(46)).foregroundStyle(.white).noWrap().padding(.top, s.h(18))
             Rectangle().fill(Theme.divider).frame(height: 1)
             Text("REQUEST TO JOIN").font(s.hf(20)).foregroundStyle(.white).noWrap()
@@ -654,7 +665,7 @@ struct TabContent: View {
                 .font(s.f(18, .semibold)).foregroundStyle(.white)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(alignment: .center, spacing: s.w(18)) {
-                Text(store.s.joinCode.isEmpty ? "—" : store.s.joinCode)
+                Text(store.s.joinCode.isEmpty ? "—" : JoinCode.display(store.s.joinCode))
                     .font(s.hf(38)).foregroundStyle(.white).noWrap()
                 if let qr = JoinQR.image(code: store.s.joinCode) {
                     Image(uiImage: qr).interpolation(.none).resizable()
