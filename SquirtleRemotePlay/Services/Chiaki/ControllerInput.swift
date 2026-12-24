@@ -398,6 +398,64 @@ final class ControllerInput {
     }
     #endif
 
+    /// Apply a forwarded DualSense adaptive-trigger effect
+    /// via GameController (iOS 15.4+ positional API).
+    /// Returns false when no DualSense/API is available so
+    /// the caller can fall back to rumble/haptics + log.
+    @discardableResult
+    func applyAdaptiveTriggers(_ effect: MediaPacket.TriggerEffect) -> Bool {
+        guard #available(iOS 15.4, *) else { return false }
+        guard let pad = GCController.controllers()
+            .compactMap({ $0.physicalInputProfile
+                as? GCDualSenseGamepad }).first
+            ?? GCController.controllers()
+                .compactMap({ $0.extendedGamepad
+                    as? GCDualSenseGamepad }).first
+        else { return false }
+        let scale: Float = effect.intensity == 0 ? 0
+            : effect.intensity == 3 ? 0.33
+            : effect.intensity == 2 ? 0.66 : 1.0
+        func apply(_ trigger: GCDualSenseAdaptiveTrigger,
+                   type: Int, values: [UInt8]) {
+            if type == 0 || scale == 0 {
+                trigger.setModeOff(); return
+            }
+            var strengths =
+                GCDualSenseAdaptiveTrigger.PositionalResistiveStrengths()
+            withUnsafeMutableBytes(of: &strengths.values) { raw in
+                let floats = raw.bindMemory(to: Float.self)
+                for i in 0..<10 {
+                    floats[i] = Float(values[i]) / 255 * scale
+                }
+            }
+            if type == 3 || type == 6 {
+                var amps =
+                    GCDualSenseAdaptiveTrigger.PositionalAmplitudes()
+                withUnsafeMutableBytes(of: &amps.values) { raw in
+                    let floats = raw.bindMemory(to: Float.self)
+                    for i in 0..<10 {
+                        floats[i] = Float(values[i]) / 255 * scale
+                    }
+                }
+                trigger.setModeVibration(amplitudes: amps,
+                                         frequency: 0.5)
+            } else {
+                trigger.setModeFeedback(
+                    resistiveStrengths: strengths)
+            }
+        }
+        apply(pad.leftTrigger, type: effect.typeLeft,
+              values: effect.left)
+        apply(pad.rightTrigger, type: effect.typeRight,
+              values: effect.right)
+        return true
+    }
+    func clearAdaptiveTriggers() {
+        _ = applyAdaptiveTriggers(.init(
+            seq: 0, typeLeft: 0, typeRight: 0, intensity: 0,
+            left: [UInt8](repeating: 0, count: 10),
+            right: [UInt8](repeating: 0, count: 10)))
+    }
     func stopRumble() {
         #if canImport(CoreHaptics)
         try? hapticPlayer?.stop(atTime: CHHapticTimeImmediate)
