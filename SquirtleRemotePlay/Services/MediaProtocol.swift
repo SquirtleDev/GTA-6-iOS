@@ -53,6 +53,7 @@ enum MediaPacket {
     static let rumble: UInt8 = 8  // host -> guest game vibration L/R 0...255
     static let diag: UInt8 = 9    // guest -> host first-frame diagnostics
     static let reset: UInt8 = 10  // host -> guest decoder reset/plain path
+    static let trigger: UInt8 = 11 // host -> guest adaptive triggers
     /// FEC group: 1 XOR parity packet per 8 data fragments
     /// (~12.5% overhead, recovers any single loss per group —
     /// a lost fragment otherwise kills the whole frame, and a
@@ -74,6 +75,44 @@ enum MediaPacket {
     }
     static func idrPacket() -> Data { Data([idrRequest]) }
     static func resetPacket() -> Data { Data([reset, 1]) }
+
+    /// Adaptive trigger effect (Chiaki trigger_effects):
+    /// type, seq BE32, typeLeft, typeRight, intensity
+    /// (0 off, 1 strong, 2 medium, 3 weak), left[10],
+    /// right[10] positional strengths.
+    struct TriggerEffect: Equatable {
+        var seq: UInt32; var typeLeft: Int; var typeRight: Int
+        var intensity: Int; var left: [UInt8]; var right: [UInt8]
+        var isOff: Bool {
+            typeLeft == 0 && typeRight == 0
+        }
+    }
+    static func triggerPacket(seq: UInt32, typeLeft: Int,
+                              typeRight: Int, intensity: Int,
+                              left: [UInt8],
+                              right: [UInt8]) -> Data {
+        var d = Data([trigger])
+        d.appendBE(seq)
+        d.append(UInt8(clamping: typeLeft))
+        d.append(UInt8(clamping: typeRight))
+        d.append(UInt8(clamping: intensity))
+        d.append(contentsOf: Array(left.prefix(10))
+            + [UInt8](repeating: 0,
+                      count: max(0, 10 - left.count)))
+        d.append(contentsOf: Array(right.prefix(10))
+            + [UInt8](repeating: 0,
+                      count: max(0, 10 - right.count)))
+        return d
+    }
+    static func parseTrigger(_ d: Data) -> TriggerEffect? {
+        guard d.count >= 28, d[d.startIndex] == trigger
+        else { return nil }
+        let b = [UInt8](d)
+        return TriggerEffect(
+            seq: readBE32(b, 1), typeLeft: Int(b[5]),
+            typeRight: Int(b[6]), intensity: Int(b[7]),
+            left: Array(b[8..<18]), right: Array(b[18..<28]))
+    }
 
     /// First-frame diagnostics, guest -> host (v1.45).
     /// Layout mirrors dashboard FirstFrameLadder.parseDiag:
