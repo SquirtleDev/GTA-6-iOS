@@ -241,5 +241,19 @@ let ack = MediaPacket.ackPacket(lastFrame: 9, framesReceived: 0)
 check(ack == Data([4, 0, 0, 0, 9, 0, 0, 0, 0]),
       "ack golden decoded-zero")
 
+let trig = MediaPacket.triggerPacket(
+    seq: 5, typeLeft: 1, typeRight: 2, intensity: 1,
+    left: [0, 10, 20, 30, 40, 50, 60, 70, 80, 255],
+    right: [255, 80, 70, 60, 50, 40, 30, 20, 10, 0])
+check(trig.count == 28 && trig[0] == 11, "trigger packet shape")
+let trigParsed = MediaPacket.parseTrigger(trig)!
+check(trigParsed.seq == 5 && trigParsed.typeLeft == 1
+      && trigParsed.typeRight == 2
+      && trigParsed.left[9] == 255
+      && trigParsed.right[0] == 255 && !trigParsed.isOff,
+      "trigger packet roundtrip")
+check(MediaPacket.parseTrigger(Data([11, 0])) == nil,
+      "short trigger rejected")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")
 exit(failures == 0 ? 0 : 1)
