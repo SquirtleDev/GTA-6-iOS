@@ -77,7 +77,10 @@ struct AppSettings: Codable, Equatable {
     var qosMarking: Bool? = nil
     var qosMarkingOn: Bool { qosMarking ?? true }
     // Controller
-    var vibrationStrength = 10.0; var deadzoneLeft = 4.0; var deadzoneRight = 4.0; var menuHaptics = 7.0
+    var vibrationStrength = 10.0
+    /// Adaptive triggers to guest DualSense (default ON).
+    var adaptiveTriggers: Bool? = nil
+    var adaptiveTriggersOn: Bool { adaptiveTriggers ?? true } var deadzoneLeft = 4.0; var deadzoneRight = 4.0; var menuHaptics = 7.0
     // Audio
     var voiceChat = false; var gameVolume = 8.0; var microphone = "iPhone Microphone"
     var micVolume = 7.0; var menuSoundVolume = 8.0
